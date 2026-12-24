@@ -1,29 +1,25 @@
-# TwinSync
+# TwinSync 0.4
 
-Windows desktop audio router prototype for sending one playback endpoint to two independent audio outputs.
+Windows desktop prototype for routing one WASAPI loopback playback endpoint to two independent output endpoints.
 
-## Current baseline
-
-The initial repository baseline is **TwinSync 0.2 source**. It uses NAudio 2.2.1 and WASAPI loopback capture. No VB-CABLE is required when a separate playback endpoint is available as the capture source.
-
-## Requirements
-
-- Windows 10/11
-- .NET 8 SDK
-- Two connected playback devices
+## Features
+- Independent live volume for Output A and Output B.
+- Live per-output delay target (0–1500 ms) and buffer target (20–500 ms).
+- Optional adaptive fractional-rate correction per output using a bounded float32 queue and linear interpolation.
+- Per-device profiles stored in `%AppData%\TwinSync\profiles.json`.
+- Bluetooth Settings shortcut, endpoint refresh, independent output-fault reporting, and a two-output test tone.
 
 ## Build
+Windows 10/11 and .NET 8 SDK:
+```powershell
+dotnet restore
+dotnet build -c Release
+```
 
-Run `build.ps1` in PowerShell, or use `dotnet restore` followed by `dotnet build -c Release`.
-
-## Known limitations
-
-- The capture source must be different from both output devices.
-- Bluetooth endpoints have independent buffering and clock drift; this prototype does not guarantee acoustic synchronization.
-- The source has not yet been compiled or hardware-tested in this repository environment.
-
-See [README_FA.md](README_FA.md) for Persian instructions and the `TwinSync-0.2` source files for implementation details.
-
-## Roadmap
-
-TwinSync 0.4 is planned to add live independent volume, configurable per-output buffers and delay, adaptive drift correction, device reconnect handling, and saved device profiles. These are planned features, not implemented in 0.2.
+## Limitations
+- Capture source must be a third playback endpoint, different from both outputs. Example: built-in speakers to two Bluetooth headphones.
+- Loopback source must report 32-bit IEEE float audio; unsupported formats fail with a clear message.
+- Drift correction is adaptive queue-rate correction, not a shared hardware clock or Bluetooth codec synchronizer. It may improve long-term queue stability but cannot eliminate each headset's internal latency.
+- Test tone is injected into active routes; start routing first.
+- Windows remains responsible for Bluetooth pairing.
+- This source has not been compiled or tested on Windows hardware in this environment. Treat it as an engineering preview, not a verified release.
