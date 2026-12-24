@@ -94,8 +94,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
 {
     private readonly object gate = new();
     // Per-output PI clock servo for asynchronous endpoint clock matching.
-    private const double DriftProportionalGain = 1.2;
-    private const double DriftIntegralGain = 0.36;
+    private const double DriftProportionalGain = 0.04;
+    private const double DriftIntegralGain = 0.002;
     private const double MaxDriftCorrection = 0.004;
     private const double QueueErrorFilterTimeSeconds = 0.15;
     private readonly WaveFormat format;
