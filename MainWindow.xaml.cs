@@ -542,7 +542,6 @@ public partial class MainWindow : Window
             ApplyLearnedCaptureButton.IsEnabled = true;
             StartButton.IsEnabled = true;
             StartButton.Content = "Start Audio Routing";
-            AutoSyncToggleButton.IsEnabled = false;
             UpdateAutoSyncToggleUi();
             AutoSyncStatusText.Text = "Automatic soft sync is OFF.";
             RefreshDevicesButton.IsEnabled = true;
