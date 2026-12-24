@@ -163,6 +163,111 @@ public sealed class ExperimentalAudioEngineTests
     }
 
     [Fact]
+    public void FloatQueueProvider_TracksLastMasterFrameConsumedByRenderCallback()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var provider = new FloatQueueProvider(format, capacitySeconds: 1)
+        {
+            DelayMs = 0,
+            BufferMs = 20,
+            DriftCorrection = false
+        };
+
+        const int firstMasterFrame = 12_000;
+        const int inputFrames = 2_048;
+        const int requestedFrames = 1_024;
+        var input = new byte[inputFrames * format.BlockAlign];
+        var output = new byte[requestedFrames * format.BlockAlign];
+
+        provider.Write(input, 0, input.Length, firstMasterFrame);
+        provider.Read(output, 0, output.Length);
+
+        Assert.Equal(firstMasterFrame + requestedFrames - 1, provider.LatestMasterFrameConsumed);
+        Assert.True(provider.LatestMasterFrameConsumedTimestampTicks > 0);
+    }
+
+    [Fact]
+    public void FloatQueueProvider_MasterFrameTagsRemainCorrectAfterOverflow()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var provider = new FloatQueueProvider(format, capacitySeconds: 1)
+        {
+            DelayMs = 0,
+            BufferMs = 20,
+            DriftCorrection = false
+        };
+
+        const int firstFrames = 40_000;
+        const int secondFrames = 20_000;
+        const int requestedFrames = 1_024;
+        provider.Write(new byte[firstFrames * format.BlockAlign], 0,
+            firstFrames * format.BlockAlign, firstMasterFrame: 0);
+        provider.Write(new byte[secondFrames * format.BlockAlign], 0,
+            secondFrames * format.BlockAlign, firstMasterFrame: firstFrames);
+
+        var output = new byte[requestedFrames * format.BlockAlign];
+        provider.Read(output, 0, output.Length);
+
+        // 12,000 oldest frames overflowed, so the first retained frame is 12,000.
+        Assert.Equal(12_000 + requestedFrames - 1, provider.LatestMasterFrameConsumed);
+        Assert.Equal(12_000, provider.OverflowFrames);
+    }
+
+    [Fact]
+    public void FloatQueueProvider_DoesNotAssignMasterFramesToSyntheticTone()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var provider = new FloatQueueProvider(format, capacitySeconds: 1)
+        {
+            DelayMs = 0,
+            BufferMs = 20,
+            DriftCorrection = false
+        };
+
+        provider.WriteTestTone(660, 0.2f, 100);
+        var output = new byte[1_024 * format.BlockAlign];
+        provider.Read(output, 0, output.Length);
+
+        Assert.Equal(-1, provider.LatestMasterFrameConsumed);
+        Assert.Equal(0, provider.LatestMasterFrameConsumedTimestampTicks);
+    }
+
+    [Fact]
+    public void MasterFrameSkewCalculator_ComparesCloseRenderSnapshots()
+    {
+        var positions = new[]
+        {
+            new MasterFramePosition("output-a", 10_000, 1_000_000),
+            new MasterFramePosition("output-b", 10_048, 1_001_000)
+        };
+
+        var result = MasterFrameSkewCalculator.Compare(
+            positions, sampleRate: 48_000, timestampFrequency: 10_000_000);
+
+        Assert.True(result.IsComparable);
+        Assert.Equal(48, result.SpreadFrames);
+        Assert.Equal(1.0, result.SpreadMilliseconds, 6);
+        Assert.Equal(0.1, result.TimestampSpreadMilliseconds, 6);
+    }
+
+    [Fact]
+    public void MasterFrameSkewCalculator_RejectsSnapshotsTooFarApartInTime()
+    {
+        var positions = new[]
+        {
+            new MasterFramePosition("output-a", 10_000, 1_000_000),
+            new MasterFramePosition("output-b", 10_048, 2_000_000)
+        };
+
+        var result = MasterFrameSkewCalculator.Compare(
+            positions, sampleRate: 48_000, timestampFrequency: 10_000_000);
+
+        Assert.False(result.IsComparable);
+        Assert.Equal("render snapshots are too far apart in time", result.Status);
+        Assert.Equal(100.0, result.TimestampSpreadMilliseconds, 6);
+    }
+
+    [Fact]
     public void ResamplingRatio_ChangesGraduallyAndStaysBounded()
     {
         var ratio = new SmoothResamplingRatio(maxRatioChangePerSecond: 0.001);
