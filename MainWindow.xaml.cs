@@ -12,6 +12,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using NAudio.CoreAudioApi;
+using TwinSync.ExperimentalAudioEngine;
 using NAudio.Wave;
 
 namespace TwinSync;
@@ -31,6 +32,10 @@ public partial class MainWindow : Window
     private readonly LearningEngine learner = new();
     private ConfigurableLoopbackCapture? capture;
     private Stopwatch? sessionClock;
+    private MasterAudioClock? masterAudioClock;
+    private long capturePacketCount;
+    private long latestCapturePacketFirstFrame = -1;
+    private long latestCapturePacketTimestampTicks;
     private bool sessionFaulted;
     private bool applyingCaptureSettings;
     private bool pendingCaptureAdjustment;
@@ -363,6 +368,12 @@ public partial class MainWindow : Window
                 vm.SetRoutingState(true);
                 vm.Observation.Reset();
             }
+            masterAudioClock = new MasterAudioClock(capture.WaveFormat.SampleRate);
+            masterAudioClock.Start(Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref capturePacketCount, 0);
+            Interlocked.Exchange(ref latestCapturePacketFirstFrame, -1);
+            Interlocked.Exchange(ref latestCapturePacketTimestampTicks, 0);
+
             capture.DataAvailable += Capture_DataAvailable;
             capture.RecordingStopped += Capture_RecordingStopped;
             capture.StartRecording();
@@ -438,6 +449,19 @@ public partial class MainWindow : Window
     {
         if (e.BytesRecorded <= 0) return;
 
+        var clock = Volatile.Read(ref masterAudioClock);
+        int blockAlign = capture?.WaveFormat.BlockAlign ?? 0;
+        int capturedFrames = blockAlign > 0 ? e.BytesRecorded / blockAlign : 0;
+        long firstMasterFrame = -1;
+        long packetTimestampTicks = Stopwatch.GetTimestamp();
+        if (clock != null && capturedFrames > 0)
+        {
+            firstMasterFrame = clock.AppendCapturedFrames(capturedFrames);
+            Interlocked.Increment(ref capturePacketCount);
+            Interlocked.Exchange(ref latestCapturePacketFirstFrame, firstMasterFrame);
+            Interlocked.Exchange(ref latestCapturePacketTimestampTicks, packetTimestampTicks);
+        }
+
         // Apply capture gain once to the shared packet before fan-out.
         int gainPercent = Volatile.Read(ref captureGainPercent);
         if (gainPercent != 100)
@@ -449,7 +473,7 @@ public partial class MainWindow : Window
         }
 
         foreach (var route in routes.Values)
-            route.Write(e.Buffer, e.BytesRecorded);
+            route.Write(e.Buffer, e.BytesRecorded, firstMasterFrame, packetTimestampTicks);
     }
 
     private void Capture_RecordingStopped(object? sender, StoppedEventArgs e)
@@ -533,6 +557,10 @@ public partial class MainWindow : Window
             outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key)?.SetRoutingState(false);
         }
         routes.Clear();
+        masterAudioClock = null;
+        Interlocked.Exchange(ref capturePacketCount, 0);
+        Interlocked.Exchange(ref latestCapturePacketFirstFrame, -1);
+        Interlocked.Exchange(ref latestCapturePacketTimestampTicks, 0);
         activeCaptureSourceId = null;
         activeCaptureSourceName = "";
         if (IsInitialized)
