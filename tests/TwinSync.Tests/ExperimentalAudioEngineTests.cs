@@ -106,9 +106,9 @@ public sealed class ExperimentalAudioEngineTests
         Assert.False(reset.IsValid);
         Assert.Equal("endpoint position or timestamp reset", reset.Status);
 
-        var baseline = monitor.Observe(0, frequency * 2 + 1);
-        Assert.False(baseline.IsValid);
-        Assert.Equal("establishing endpoint clock baseline", baseline.Status);
+        var measuredAfterReset = monitor.Observe(48_000L * blockAlign, frequency * 2 + 1);
+        Assert.True(measuredAfterReset.IsValid);
+        Assert.Equal(0, measuredAfterReset.Drift.DriftPpm, 6);
     }
 
     [Fact]
