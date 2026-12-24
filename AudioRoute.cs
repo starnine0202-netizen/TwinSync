@@ -44,6 +44,7 @@ internal sealed class AudioRoute : IDisposable
     public bool AutoQueueEnabled => autoQueueEnabled;
     public bool DriftCorrection { get => provider.DriftCorrection; set => provider.DriftCorrection = value; }
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
+    public int UnderrunMilliseconds => provider.UnderrunMilliseconds;
 
     public void SetAudioEnhancement(int boostPercent, int bassDb, int lowMidDb, int midDb, int presenceDb, int trebleDb) =>
         provider.SetAudioEnhancement(boostPercent, bassDb, lowMidDb, midDb, presenceDb, trebleDb);
@@ -99,6 +100,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private int readFrame, writeFrame, queuedFrames;
     private double fractionalRead;
     private bool hasPrimed;
+    private bool isPrimed;
+    private long totalStarvedFrames;
     private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
     private long windowQueueFramesTotal, windowQueueSamples;
     private long windowQueueMinFrames = long.MaxValue, windowQueueMaxFrames;
@@ -112,6 +115,15 @@ internal sealed class FloatQueueProvider : IWaveProvider
     public int BufferMs { get => Volatile.Read(ref bufferMs); set => Volatile.Write(ref bufferMs, value); }
     public bool DriftCorrection { get => Volatile.Read(ref driftCorrection) != 0; set => Volatile.Write(ref driftCorrection, value ? 1 : 0); }
     public int QueuedMilliseconds { get { lock (gate) return queuedFrames * 1000 / sampleRate; } }
+    public int UnderrunMilliseconds
+    {
+        get
+        {
+            long frames = Interlocked.Read(ref totalStarvedFrames);
+            long milliseconds = (long)(frames * (1000.0 / sampleRate));
+            return (int)Math.Min(int.MaxValue, milliseconds);
+        }
+    }
     public int SampleRate => sampleRate;
 
     public void SetAudioEnhancement(int boost, int bass, int lowMid, int mid, int presence, int treble)
@@ -236,6 +248,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
         Span<float> outputSamples = MemoryMarshal.Cast<byte, float>(destination.AsSpan(offset, count));
         outputSamples.Clear();
 
+        long starvedThisRead = 0;
         lock (gate)
         {
             windowRequestedFrames += framesRequested;
@@ -257,14 +270,37 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
             for (int f = 0; f < framesRequested; f++)
             {
-                if (queuedFrames <= targetFrames || queuedFrames == 0)
+                // Buffer + Delay are a startup/recovery pre-roll, not a threshold
+                // at which playback should pause on every WASAPI callback.
+                if (!isPrimed)
                 {
-                    // Frames held at the configured queue reserve are intentional
-                    // latency, not an underrun. Count only a genuinely empty queue.
-                    if (hasPrimed && queuedFrames == 0) windowStarvedFrames++;
+                    if (queuedFrames < targetFrames)
+                    {
+                        if (hasPrimed)
+                        {
+                            windowStarvedFrames++;
+                            starvedThisRead++;
+                        }
+                        continue;
+                    }
+
+                    isPrimed = true;
+                    hasPrimed = true;
+                }
+
+                // Once primed, keep consuming continuously even below target.
+                // Only a genuinely empty queue produces silence and counts as a gap.
+                if (queuedFrames <= 0)
+                {
+                    isPrimed = false;
+                    if (hasPrimed)
+                    {
+                        windowStarvedFrames++;
+                        starvedThisRead++;
+                    }
                     continue;
                 }
-                hasPrimed = true;
+
                 int nextFrame = queuedFrames > 1 ? (readFrame + 1) % capacityFrames : readFrame;
                 int firstIndex = readFrame * channels;
                 int secondIndex = nextFrame * channels;
@@ -282,8 +318,16 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 fractionalRead += ratio;
                 int consume = (int)fractionalRead;
                 fractionalRead -= consume;
-                if (consume > 0) DropFrames(Math.Min(consume, Math.Max(0, queuedFrames - targetFrames)));
+                if (consume > 0)
+                {
+                    DropFrames(Math.Min(consume, queuedFrames));
+                    if (queuedFrames == 0)
+                        isPrimed = false;
+                }
             }
+
+            if (starvedThisRead > 0)
+                Interlocked.Add(ref totalStarvedFrames, starvedThisRead);
         }
         return count;
     }

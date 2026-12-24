@@ -12,6 +12,7 @@ Windows 10/11 WPF application for routing one WASAPI playback loopback source to
 - Learning only proposes settings. Recommendations require an explicit user action; manual controls are never removed or overwritten automatically.
 - Queue health has a configurable Human-in-the-Loop scoring influence. Per-output live diagnostics show the effective queue target, rolling session average, minimum, peak, and whether the current queue is below reserve, in range, or carrying excess delay.
 - Auto Queue samples the actual software queue on every WASAPI output callback and evaluates 1-second windows. It uses callback-level queue average/minimum/peak and genuine empty-queue frames; after one warm-up window and two stable windows it reduces runtime buffer by 3 ms, adds 10 ms when reserve is breached, and adds 15 ms on a genuine underrun. Manual buffer base and Delay are never changed.
+- Each output waits for its Buffer + Delay pre-roll once at startup or after a real dropout, then consumes continuously below the target instead of inserting silence whenever the queue dips below the reserve. Cumulative post-startup audio gaps are displayed in milliseconds and prevent a session from being classified as stable.
 - Each output applies its own EQ and gain in the float audio path. A soft peak limiter controls digital overs; aggressive boost can still introduce audible compression.
 - One shared capture stream feeds independent bounded float queues. Test tone, device refresh, output-fault reporting, and Bluetooth Settings shortcut are included.
 

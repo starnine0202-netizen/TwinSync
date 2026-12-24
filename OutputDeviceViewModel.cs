@@ -21,6 +21,7 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     private string autoQueueStatusText = "MANUAL · automatic queue is off";
     private string queueTelemetryText = "Queue diagnostics appear when routing starts.";
     private int queueMilliseconds = -1;
+    private int underrunMilliseconds;
 
     public MMDevice Device { get; }
     public string DeviceId => Device.ID;
@@ -136,6 +137,15 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     }
 
     public string QueueText => QueueMilliseconds < 0 ? "Queue: --" : $"Queue: {QueueMilliseconds} ms";
+    public int UnderrunMilliseconds
+    {
+        get => underrunMilliseconds;
+        private set
+        {
+            if (Set(ref underrunMilliseconds, value))
+                OnPropertyChanged(nameof(QueueTelemetryText));
+        }
+    }
 
     public string QueueTelemetryText
     {
@@ -143,11 +153,12 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
         private set => Set(ref queueTelemetryText, value);
     }
 
-    public void UpdateQueueTelemetry(int targetQueueMs, int effectiveBufferMs, QueueObservation observation)
+    public void UpdateQueueTelemetry(int targetQueueMs, int effectiveBufferMs, QueueObservation observation, int underrunMs)
     {
+        UnderrunMilliseconds = Math.Max(0, underrunMs);
         if (observation.Count == 0 || QueueMilliseconds < 0)
         {
-            QueueTelemetryText = "Target: -- · Avg: -- · Min: -- · Peak: --";
+            QueueTelemetryText = $"Target: -- · Avg: -- · Min: -- · Peak: -- · Audio gaps: {UnderrunMilliseconds} ms";
             return;
         }
 
@@ -159,7 +170,7 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
                 : "IN RANGE";
 
         QueueTelemetryText =
-            $"Target {targetQueueMs} ms · Avg {observation.AverageMs} · Min {observation.MinMs} · Peak {observation.MaxMs} ms · {health}";
+            $"Target {targetQueueMs} ms · Avg {observation.AverageMs} · Min {observation.MinMs} · Peak {observation.MaxMs} ms · {health} · Audio gaps {UnderrunMilliseconds} ms";
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

@@ -427,7 +427,7 @@ public partial class MainWindow : Window
                 routeObservations.Add(q);
                 var settings = vm.ToProfile();
                 int effectiveBufferMs = pair.Value.EffectiveBufferMs;
-                bool routeStable = IsQueueSessionStable(settings, q, effectiveBufferMs);
+                bool routeStable = IsQueueSessionStable(settings, q, effectiveBufferMs, pair.Value.UnderrunMilliseconds);
                 allRoutesStable &= routeStable;
                 learner.RecordSession(pair.Key, vm.Name, settings, seconds,
                     !sessionFaulted && routeStable,
@@ -533,13 +533,14 @@ public partial class MainWindow : Window
             vm.UpdateQueueTelemetry(
                 pair.Value.TargetQueueMilliseconds,
                 pair.Value.EffectiveBufferMs,
-                vm.Observation);
+                vm.Observation,
+                pair.Value.UnderrunMilliseconds);
         }
     }
 
-    private static bool IsQueueSessionStable(OutputProfile settings, QueueObservation queue, int effectiveBufferMs)
+    private static bool IsQueueSessionStable(OutputProfile settings, QueueObservation queue, int effectiveBufferMs, int underrunMilliseconds)
     {
-        if (queue.Count < 8) return false;
+        if (queue.Count < 8 || underrunMilliseconds > 0) return false;
         int target = settings.DelayMs + effectiveBufferMs;
         int tolerance = Math.Max(60, effectiveBufferMs * 3 / 4);
         int allowedPeak = target + Math.Max(300, effectiveBufferMs * 2);
