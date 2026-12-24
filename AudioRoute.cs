@@ -44,6 +44,9 @@ internal sealed class AudioRoute : IDisposable
     public bool AutoQueueEnabled => autoQueueEnabled;
     public bool DriftCorrection { get => provider.DriftCorrection; set => provider.DriftCorrection = value; }
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
+
+    public void SetAudioEnhancement(int boostPercent, int bassDb, int lowMidDb, int midDb, int presenceDb, int trebleDb) =>
+        provider.SetAudioEnhancement(boostPercent, bassDb, lowMidDb, midDb, presenceDb, trebleDb);
     public void Start() => output.Play();
 
     public void SetAutoQueueEnabled(bool enabled, int manualBufferMs)
@@ -99,6 +102,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private bool hasPrimed;
     private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
     private int volumePercent = 100, delayMs, bufferMs = 100, driftCorrection = 1;
+    private int boostPercent = 100, bassDb, lowMidDb, midDb, presenceDb, trebleDb;
+    private readonly AudioEqualizer equalizer;
 
     public WaveFormat WaveFormat => format;
     public int VolumePercent { get => Volatile.Read(ref volumePercent); set => Volatile.Write(ref volumePercent, value); }
@@ -107,6 +112,16 @@ internal sealed class FloatQueueProvider : IWaveProvider
     public bool DriftCorrection { get => Volatile.Read(ref driftCorrection) != 0; set => Volatile.Write(ref driftCorrection, value ? 1 : 0); }
     public int QueuedMilliseconds { get { lock (gate) return queuedFrames * 1000 / sampleRate; } }
     public int SampleRate => sampleRate;
+
+    public void SetAudioEnhancement(int boost, int bass, int lowMid, int mid, int presence, int treble)
+    {
+        Volatile.Write(ref boostPercent, Math.Clamp(boost, 100, 300));
+        Volatile.Write(ref bassDb, Math.Clamp(bass, -12, 12));
+        Volatile.Write(ref lowMidDb, Math.Clamp(lowMid, -12, 12));
+        Volatile.Write(ref midDb, Math.Clamp(mid, -12, 12));
+        Volatile.Write(ref presenceDb, Math.Clamp(presence, -12, 12));
+        Volatile.Write(ref trebleDb, Math.Clamp(treble, -12, 12));
+    }
 
     public QueueWindowMetrics TakeWindowMetrics()
     {
@@ -137,6 +152,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
         sampleRate = waveFormat.SampleRate;
         capacityFrames = sampleRate * capacitySeconds;
         ring = new float[capacityFrames * channels];
+        equalizer = new AudioEqualizer(sampleRate, channels);
     }
 
     public void Write(byte[] data, int offset, int count)
@@ -199,7 +215,11 @@ internal sealed class FloatQueueProvider : IWaveProvider
     public int Read(byte[] destination, int offset, int count)
     {
         int framesRequested = count / format.BlockAlign;
-        float gain = VolumePercent / 100f;
+        float gain = VolumePercent / 100f * Volatile.Read(ref boostPercent) / 100f;
+        equalizer.SetLevels(
+            Volatile.Read(ref bassDb), Volatile.Read(ref lowMidDb),
+            Volatile.Read(ref midDb), Volatile.Read(ref presenceDb),
+            Volatile.Read(ref trebleDb));
 
         // Use a float view of WASAPI's destination buffer instead of a
         // BitConverter call for every channel/sample.
@@ -236,7 +256,9 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 {
                     float a = ring[firstIndex + c];
                     float b = ring[secondIndex + c];
-                    outputSamples[outputIndex + c] = (float)(a + (b - a) * fractionalRead) * gain;
+                    float sample = (float)(a + (b - a) * fractionalRead) * gain;
+                    sample = equalizer.ProcessSample(sample, c);
+                    outputSamples[outputIndex + c] = AudioEqualizer.ApplyPeakLimiter(sample);
                 }
 
                 fractionalRead += ratio;

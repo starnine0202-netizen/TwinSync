@@ -11,6 +11,8 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     private bool isSource;
     private bool isRouting;
     private int volume;
+    private int volumeBoostPercent = 100;
+    private int eqBassDb, eqLowMidDb, eqMidDb, eqPresenceDb, eqTrebleDb;
     private int delayMs;
     private int bufferMs;
     private bool driftCorrection;
@@ -66,6 +68,18 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
         get => volume;
         set => Set(ref volume, Math.Clamp(value, 0, 100));
     }
+
+    public int VolumeBoostPercent
+    {
+        get => volumeBoostPercent;
+        set => Set(ref volumeBoostPercent, Math.Clamp(value, 100, 300));
+    }
+
+    public int EqBassDb { get => eqBassDb; set => Set(ref eqBassDb, Math.Clamp(value, -12, 12)); }
+    public int EqLowMidDb { get => eqLowMidDb; set => Set(ref eqLowMidDb, Math.Clamp(value, -12, 12)); }
+    public int EqMidDb { get => eqMidDb; set => Set(ref eqMidDb, Math.Clamp(value, -12, 12)); }
+    public int EqPresenceDb { get => eqPresenceDb; set => Set(ref eqPresenceDb, Math.Clamp(value, -12, 12)); }
+    public int EqTrebleDb { get => eqTrebleDb; set => Set(ref eqTrebleDb, Math.Clamp(value, -12, 12)); }
 
     public int DelayMs
     {
@@ -154,6 +168,12 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     {
         Device = device;
         volume = Math.Clamp(profile.Volume, 0, 100);
+        volumeBoostPercent = Math.Clamp(profile.VolumeBoostPercent, 100, 300);
+        eqBassDb = Math.Clamp(profile.EqBassDb, -12, 12);
+        eqLowMidDb = Math.Clamp(profile.EqLowMidDb, -12, 12);
+        eqMidDb = Math.Clamp(profile.EqMidDb, -12, 12);
+        eqPresenceDb = Math.Clamp(profile.EqPresenceDb, -12, 12);
+        eqTrebleDb = Math.Clamp(profile.EqTrebleDb, -12, 12);
         delayMs = Math.Clamp(profile.DelayMs, 0, 1500);
         bufferMs = Math.Clamp(profile.BufferMs, 20, 500);
         driftCorrection = profile.DriftCorrection;
@@ -184,6 +204,12 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
         return new OutputProfile
         {
             Volume = Volume,
+            VolumeBoostPercent = VolumeBoostPercent,
+            EqBassDb = EqBassDb,
+            EqLowMidDb = EqLowMidDb,
+            EqMidDb = EqMidDb,
+            EqPresenceDb = EqPresenceDb,
+            EqTrebleDb = EqTrebleDb,
             DelayMs = DelayMs,
             BufferMs = BufferMs,
             DriftCorrection = DriftCorrection,

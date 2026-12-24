@@ -67,6 +67,12 @@ internal sealed class LearningEngine
             DeviceName = name,
             Utc = DateTime.UtcNow,
             Volume = settings.Volume,
+            VolumeBoostPercent = settings.VolumeBoostPercent,
+            EqBassDb = settings.EqBassDb,
+            EqLowMidDb = settings.EqLowMidDb,
+            EqMidDb = settings.EqMidDb,
+            EqPresenceDb = settings.EqPresenceDb,
+            EqTrebleDb = settings.EqTrebleDb,
             DelayMs = settings.DelayMs,
             BufferMs = settings.BufferMs,
             DriftCorrection = settings.DriftCorrection,
@@ -88,6 +94,12 @@ internal sealed class LearningEngine
             candidate = new LearnedConfiguration
             {
                 Volume = settings.Volume,
+                VolumeBoostPercent = settings.VolumeBoostPercent,
+                EqBassDb = settings.EqBassDb,
+                EqLowMidDb = settings.EqLowMidDb,
+                EqMidDb = settings.EqMidDb,
+                EqPresenceDb = settings.EqPresenceDb,
+                EqTrebleDb = settings.EqTrebleDb,
                 DelayMs = settings.DelayMs,
                 BufferMs = settings.BufferMs,
                 DriftCorrection = settings.DriftCorrection,
@@ -124,6 +136,12 @@ internal sealed class LearningEngine
             Utc = DateTime.UtcNow,
             DurationSeconds = Math.Round(seconds),
             Volume = settings.Volume,
+            VolumeBoostPercent = settings.VolumeBoostPercent,
+            EqBassDb = settings.EqBassDb,
+            EqLowMidDb = settings.EqLowMidDb,
+            EqMidDb = settings.EqMidDb,
+            EqPresenceDb = settings.EqPresenceDb,
+            EqTrebleDb = settings.EqTrebleDb,
             DelayMs = settings.DelayMs,
             BufferMs = settings.BufferMs,
             DriftCorrection = settings.DriftCorrection,
@@ -243,6 +261,12 @@ internal sealed class LearningEngine
         return new OutputProfile
         {
             Volume = best.Volume,
+            VolumeBoostPercent = best.VolumeBoostPercent,
+            EqBassDb = best.EqBassDb,
+            EqLowMidDb = best.EqLowMidDb,
+            EqMidDb = best.EqMidDb,
+            EqPresenceDb = best.EqPresenceDb,
+            EqTrebleDb = best.EqTrebleDb,
             DelayMs = best.DelayMs,
             BufferMs = best.BufferMs,
             DriftCorrection = best.DriftCorrection,
@@ -326,6 +350,12 @@ internal sealed class LearningEngine
 
     private static bool Matches(LearnedConfiguration c, OutputProfile p) =>
         c.Volume == p.Volume &&
+        c.VolumeBoostPercent == p.VolumeBoostPercent &&
+        c.EqBassDb == p.EqBassDb &&
+        c.EqLowMidDb == p.EqLowMidDb &&
+        c.EqMidDb == p.EqMidDb &&
+        c.EqPresenceDb == p.EqPresenceDb &&
+        c.EqTrebleDb == p.EqTrebleDb &&
         c.DelayMs == p.DelayMs &&
         c.BufferMs == p.BufferMs &&
         c.DriftCorrection == p.DriftCorrection &&
@@ -383,6 +413,12 @@ internal sealed class LearningEngine
     {
         public LearnedConfiguration() { }
         public int Volume { get; set; }
+        public int VolumeBoostPercent { get; set; } = 100;
+        public int EqBassDb { get; set; }
+        public int EqLowMidDb { get; set; }
+        public int EqMidDb { get; set; }
+        public int EqPresenceDb { get; set; }
+        public int EqTrebleDb { get; set; }
         public int DelayMs { get; set; }
         public int BufferMs { get; set; }
         public bool DriftCorrection { get; set; }
@@ -409,6 +445,12 @@ internal sealed class LearningEngine
         public DateTime Utc { get; set; }
         public double DurationSeconds { get; set; }
         public int Volume { get; set; }
+        public int VolumeBoostPercent { get; set; } = 100;
+        public int EqBassDb { get; set; }
+        public int EqLowMidDb { get; set; }
+        public int EqMidDb { get; set; }
+        public int EqPresenceDb { get; set; }
+        public int EqTrebleDb { get; set; }
         public int DelayMs { get; set; }
         public int BufferMs { get; set; }
         public bool DriftCorrection { get; set; }

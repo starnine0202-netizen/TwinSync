@@ -261,7 +261,10 @@ public partial class MainWindow : Window
             ScheduleProfileSave();
             return;
         }
-        if (e.PropertyName is nameof(OutputDeviceViewModel.Volume) or nameof(OutputDeviceViewModel.DelayMs)
+        if (e.PropertyName is nameof(OutputDeviceViewModel.Volume) or nameof(OutputDeviceViewModel.VolumeBoostPercent)
+            or nameof(OutputDeviceViewModel.EqBassDb) or nameof(OutputDeviceViewModel.EqLowMidDb)
+            or nameof(OutputDeviceViewModel.EqMidDb) or nameof(OutputDeviceViewModel.EqPresenceDb)
+            or nameof(OutputDeviceViewModel.EqTrebleDb) or nameof(OutputDeviceViewModel.DelayMs)
             or nameof(OutputDeviceViewModel.BufferMs) or nameof(OutputDeviceViewModel.DriftCorrection))
         {
             profiles[vm.DeviceId] = vm.ToProfile();
@@ -269,6 +272,8 @@ public partial class MainWindow : Window
             if (routes.TryGetValue(vm.DeviceId, out var route))
             {
                 route.VolumePercent = vm.Volume;
+                route.SetAudioEnhancement(vm.VolumeBoostPercent, vm.EqBassDb, vm.EqLowMidDb,
+                    vm.EqMidDb, vm.EqPresenceDb, vm.EqTrebleDb);
                 route.DelayMs = vm.DelayMs;
                 if (e.PropertyName == nameof(OutputDeviceViewModel.BufferMs))
                     route.SetManualBuffer(vm.BufferMs);
@@ -330,6 +335,8 @@ public partial class MainWindow : Window
                     BufferMs = vm.BufferMs,
                     DriftCorrection = vm.DriftCorrection
                 };
+                route.SetAudioEnhancement(vm.VolumeBoostPercent, vm.EqBassDb, vm.EqLowMidDb,
+                    vm.EqMidDb, vm.EqPresenceDb, vm.EqTrebleDb);
                 route.Faulted += Route_Faulted;
                 route.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
                 vm.UpdateAutoQueue(route.EffectiveBufferMs,
@@ -652,6 +659,12 @@ public partial class MainWindow : Window
 internal sealed class OutputProfile
 {
     public int Volume { get; set; } = 100;
+    public int VolumeBoostPercent { get; set; } = 100;
+    public int EqBassDb { get; set; }
+    public int EqLowMidDb { get; set; }
+    public int EqMidDb { get; set; }
+    public int EqPresenceDb { get; set; }
+    public int EqTrebleDb { get; set; }
     public int DelayMs { get; set; }
     public int BufferMs { get; set; } = 100;
     public bool DriftCorrection { get; set; } = true;
