@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly List<MMDevice> devices = new();
     private readonly Dictionary<string, OutputProfile> profiles = new();
     private readonly Dictionary<string, AudioRoute> routes = new();
+    private readonly HashSet<string> pendingLearningDevices = new();
     private readonly ObservableCollection<OutputDeviceViewModel> outputDevices = new();
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer profileSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
@@ -35,7 +36,7 @@ public partial class MainWindow : Window
         OutputDevicesList.ItemsSource = outputDevices;
         LoadProfiles();
         meterTimer.Tick += (_, _) => UpdateQueueStatus();
-        profileSaveTimer.Tick += (_, _) => { profileSaveTimer.Stop(); SaveProfiles(); };
+        profileSaveTimer.Tick += (_, _) => { profileSaveTimer.Stop(); SaveProfiles(); RecordPendingAdjustments(); };
         LearningCheck.IsChecked = learner.Enabled;
         QueueCriterionCheck.IsChecked = learner.QueueCriterionEnabled;
         QueueInfluenceSlider.Value = learner.QueueInfluencePercent;
@@ -133,6 +134,7 @@ public partial class MainWindow : Window
             or nameof(OutputDeviceViewModel.BufferMs) or nameof(OutputDeviceViewModel.DriftCorrection))
         {
             profiles[vm.DeviceId] = vm.ToProfile();
+            pendingLearningDevices.Add(vm.DeviceId);
             if (routes.TryGetValue(vm.DeviceId, out var route))
             {
                 route.VolumePercent = vm.Volume;
@@ -199,6 +201,8 @@ public partial class MainWindow : Window
             capture.StartRecording();
             sessionClock = Stopwatch.StartNew();
             sessionFaulted = false;
+            foreach (var vm in outputDevices) vm.SetRoutingState(true);
+            SourceBox.IsEnabled = false;
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
             RefreshDevicesButton.IsEnabled = false;
@@ -240,6 +244,8 @@ public partial class MainWindow : Window
     {
         meterTimer.Stop();
         profileSaveTimer.Stop();
+        SaveProfiles();
+        RecordPendingAdjustments();
         if (sessionClock != null)
         {
             double seconds = sessionClock.Elapsed.TotalSeconds;
@@ -266,6 +272,7 @@ public partial class MainWindow : Window
             capture.Dispose();
             capture = null;
         }
+        foreach (var vm in outputDevices) vm.SetRoutingState(false);
         foreach (var pair in routes.ToArray())
         {
             pair.Value.Faulted -= Route_Faulted;
@@ -275,10 +282,24 @@ public partial class MainWindow : Window
         routes.Clear();
         if (IsInitialized)
         {
+            SourceBox.IsEnabled = true;
             StartButton.IsEnabled = true;
             StopButton.IsEnabled = false;
             RefreshDevicesButton.IsEnabled = true;
         }
+    }
+
+    private void RecordPendingAdjustments()
+    {
+        if (!learner.Enabled || pendingLearningDevices.Count == 0) return;
+        foreach (string id in pendingLearningDevices)
+        {
+            var vm = outputDevices.FirstOrDefault(d => d.DeviceId == id);
+            if (vm != null) learner.RecordAdjustment(id, vm.Name, vm.ToProfile());
+        }
+        pendingLearningDevices.Clear();
+        learner.Save();
+        UpdateLearningStatus();
     }
 
     private void UpdateQueueStatus()
