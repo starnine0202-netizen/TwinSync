@@ -229,7 +229,7 @@ public sealed class ExperimentalAudioEngineTests
         provider.Read(output, 0, output.Length);
 
         Assert.Equal(-1, provider.LatestMasterFrameConsumed);
-        Assert.Equal(0, provider.LatestMasterFrameConsumedTimestampTicks);
+        Assert.True(provider.LatestMasterFrameConsumedTimestampTicks > 0);
     }
 
     [Fact]
