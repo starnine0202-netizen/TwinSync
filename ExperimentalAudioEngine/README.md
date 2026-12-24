@@ -27,3 +27,14 @@ This namespace remains isolated from correction and resampling decisions. The pr
 - The sample is not speaker acoustic presentation time. Driver buffering, Bluetooth codecs, DSP, amplifier and transducer latency are not measured.
 - No experimental correction, new resampler, WASAPI restart, queue clear, or production audio-path replacement is enabled in this phase.
 - No acoustic synchronization claim is made. Physical end-to-end measurement is still required.
+
+
+## Phase 3: per-output master-frame consumption
+
+- Every capture packet is written to each output ring with its original master-frame index.
+- Each ring maintains a parallel frame-tag array. The render callback updates the latest tagged source frame actually dequeued by that output.
+- Synthetic test-tone frames remain untagged and do not masquerade as captured master frames.
+- Diagnostics record each output's latest consumed master-frame index and the monotonic timestamp of that render callback.
+- `MasterFrameSkewCalculator` reports the spread between output read positions only when at least two valid snapshots are within 50 ms of one another and are no older than 500 ms.
+- The reported value is the spread in source frames consumed by the WASAPI provider callbacks. It includes the effects of the configured per-output queue delay/buffer and is not a measurement of samples currently reaching the speakers.
+- This remains passive telemetry: it does not alter playback, queue targets, manual settings, drift correction, or WASAPI lifecycle.
