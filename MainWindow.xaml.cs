@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private readonly HashSet<string> pendingLearningDevices = new();
     private readonly ObservableCollection<OutputDeviceViewModel> outputDevices = new();
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer autoSyncTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer profileSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
     private readonly LearningEngine learner = new();
     private ConfigurableLoopbackCapture? capture;
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
         LoadProfiles();
         LoadCaptureProfiles();
         meterTimer.Tick += (_, _) => UpdateQueueStatus();
+        autoSyncTimer.Tick += AutoSync_Tick;
         profileSaveTimer.Tick += (_, _) =>
         {
             profileSaveTimer.Stop();
@@ -309,6 +311,13 @@ public partial class MainWindow : Window
 
     private void Start_Click(object sender, RoutedEventArgs e)
     {
+        // One toggle button: while active, the same button safely stops the session.
+        if (sessionClock != null || capture != null || routes.Count > 0)
+        {
+            StopRouting();
+            return;
+        }
+
         try
         {
             if (SourceBox.SelectedItem is not MMDevice source)
@@ -356,10 +365,12 @@ public partial class MainWindow : Window
             CaptureBufferSlider.IsEnabled = false;
             ApplyLearnedCaptureButton.IsEnabled = false;
             UpdateCaptureSourceStatus();
-            StartButton.IsEnabled = false;
-            StopButton.IsEnabled = true;
+            StartButton.IsEnabled = true;
+            StartButton.Content = "Pause Auto Sync";
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
+            autoSyncTimer.Start();
+            AutoSyncStatusText.Text = "Automatic soft sync ON · queue check every 5 seconds · audio streams are not restarted.";
             StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
             HealthText.Text = "One shared capture stream · independent per-device queues and settings.";
         }
@@ -368,6 +379,27 @@ public partial class MainWindow : Window
             StopRouting();
             StatusText.Text = "Could not start: " + ex.Message;
         }
+    }
+
+    private void AutoSync_Tick(object? sender, EventArgs e)
+    {
+        if (sessionClock == null || routes.Count == 0) return;
+
+        int eligible = 0;
+        int adjusted = 0;
+        foreach (var route in routes.Values)
+        {
+            if (!route.DriftCorrection) continue;
+            eligible++;
+            if (route.RequestSoftSync() != 0)
+                adjusted++;
+        }
+
+        AutoSyncStatusText.Text = eligible == 0
+            ? "Automatic soft sync is waiting: enable clock-drift correction on at least one output."
+            : adjusted > 0
+                ? $"Soft sync gently adjusting {adjusted}/{eligible} output queue(s) · no stream restart."
+                : $"Soft sync check complete · {eligible} output(s) are within the queue deadband or still priming.";
     }
 
     private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
@@ -404,10 +436,9 @@ public partial class MainWindow : Window
         }));
     }
 
-    private void Stop_Click(object sender, RoutedEventArgs e) => StopRouting();
-
     private void StopRouting()
     {
+        autoSyncTimer.Stop();
         meterTimer.Stop();
         profileSaveTimer.Stop();
         SaveProfiles();
@@ -478,7 +509,8 @@ public partial class MainWindow : Window
             CaptureBufferSlider.IsEnabled = true;
             ApplyLearnedCaptureButton.IsEnabled = true;
             StartButton.IsEnabled = true;
-            StopButton.IsEnabled = false;
+            StartButton.Content = "Start Auto Sync";
+            AutoSyncStatusText.Text = "Automatic soft sync is OFF.";
             RefreshDevicesButton.IsEnabled = true;
             UpdateCaptureSourceStatus();
         }
