@@ -28,7 +28,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer profileSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
     private readonly LearningEngine learner = new();
-    private WasapiLoopbackCapture? capture;
+    private ConfigurableLoopbackCapture? capture;
     private Stopwatch? sessionClock;
     private bool sessionFaulted;
     private bool applyingCaptureSettings;
