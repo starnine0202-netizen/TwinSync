@@ -67,7 +67,7 @@ public sealed class ExperimentalAudioEngineTests
     public void CorrectionController_RampsTowardZeroWhenDataIsInsufficient()
     {
         var controller = new DriftCorrectionController(maxCorrectionPpm: 300, maxSlewPpmPerSecond: 50);
-        controller.Update(new DriftEstimate(true, 100, 1, 1000, "measured"), 1, true);
+        controller.Update(new DriftEstimate(true, 100, 1, 1000, "measured"), 2, true);
         var result = controller.Update(new DriftEstimate(false, 0, 0, 0, "not enough data"), 0.5, true);
         Assert.False(result.Enabled);
         Assert.Equal(75, result.AppliedPpm, 6);
