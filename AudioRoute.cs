@@ -82,14 +82,8 @@ internal sealed class AudioRoute : IDisposable
     /// Latest background sample of WASAPI's endpoint position. The sample is
     /// diagnostic only and is never connected to the live correction controller.
     /// </summary>
-    public EndpointClockSample? LatestEndpointClockSample
-    {
-        get
-        {
-            lock (endpointClockGate)
-                return latestEndpointClockSample;
-        }
-    }
+    public EndpointClockSample? LatestEndpointClockSample =>
+        Volatile.Read(ref latestEndpointClockSample);
 
     private void EndpointClockTimer_Tick(object? state)
     {
@@ -105,16 +99,16 @@ internal sealed class AudioRoute : IDisposable
                 // immediately after the call to keep monotonic time closely aligned.
                 long positionBytes = output.GetPosition();
                 long timestampTicks = Stopwatch.GetTimestamp();
-                latestEndpointClockSample = endpointClockMonitor.Observe(
-                    positionBytes, timestampTicks);
+                Volatile.Write(ref latestEndpointClockSample, endpointClockMonitor.Observe(
+                    positionBytes, timestampTicks));
             }
             catch (Exception ex)
             {
                 endpointClockMonitor.Reset();
-                latestEndpointClockSample = new EndpointClockSample(
+                Volatile.Write(ref latestEndpointClockSample, new EndpointClockSample(
                     false, 0, 0, Stopwatch.GetTimestamp(),
                     new DriftEstimate(false, 0, 0, 0, "endpoint clock unavailable"),
-                    "endpoint clock unavailable: " + ex.GetType().Name);
+                    "endpoint clock unavailable: " + ex.GetType().Name));
             }
         }
     }
