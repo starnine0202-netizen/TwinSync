@@ -77,6 +77,7 @@ public partial class MainWindow
             {
                 var route = pair.Value;
                 var vm = outputDevices.FirstOrDefault(item => item.DeviceId == pair.Key);
+                var endpointClock = route.SampleEndpointClock();
                 return new
                 {
                     deviceId = pair.Key,
@@ -98,6 +99,27 @@ public partial class MainWindow
                     queueSampleCount = vm?.Observation.Count,
                     autoQueueStatus = vm?.AutoQueueStatusText,
                     queueTelemetry = vm?.QueueTelemetryText,
+                    capturePacketsReceived = route.CapturePacketsReceived,
+                    latestMasterFrameEnd = route.LatestMasterFrameEnd,
+                    latestCaptureTimestampTicks = route.LatestCaptureTimestampTicks,
+                    inputFramesReceived = route.InputFramesReceived,
+                    inputFramesEnqueued = route.InputFramesEnqueued,
+                    queueOverflowFrames = route.OverflowFrames,
+                    wasapiOutputFramesRequested = route.OutputFramesRequested,
+                    sourceFramesDequeued = route.SourceFramesConsumed,
+                    endpointClock = new
+                    {
+                        status = endpointClock.Status,
+                        isValid = endpointClock.IsValid,
+                        positionBytes = endpointClock.PositionBytes,
+                        positionFrames = endpointClock.PositionFrames,
+                        sampleRate = route.EndpointSampleRate,
+                        blockAlign = route.EndpointBlockAlign,
+                        positionTimestampTicks = endpointClock.TimestampTicks,
+                        driftPpm = endpointClock.Drift.DriftPpm,
+                        confidence = endpointClock.Drift.Confidence,
+                        windowMilliseconds = endpointClock.Drift.WindowMilliseconds
+                    },
                     eqDb = vm == null ? null : new
                     {
                         bass = vm.EqBassDb,
@@ -123,6 +145,15 @@ public partial class MainWindow
                 captureGainPercent = Volatile.Read(ref captureGainPercent),
                 captureBufferMs = activeCaptureBufferMs,
                 sampleRate = wave?.SampleRate,
+                captureTimeline = masterAudioClock == null ? null : new
+                {
+                    masterSampleRate = masterAudioClock.SampleRate,
+                    capturedFrames = masterAudioClock.CapturedFrames,
+                    capturePacketCount = Interlocked.Read(ref capturePacketCount),
+                    latestPacketFirstFrame = Interlocked.Read(ref latestCapturePacketFirstFrame),
+                    latestPacketTimestampTicks = Interlocked.Read(ref latestCapturePacketTimestampTicks),
+                    nominalTimelineElapsedMs = masterAudioClock.GetElapsedMilliseconds(masterAudioClock.CapturedFrames)
+                },
                 channels = wave?.Channels,
                 bitsPerSample = wave?.BitsPerSample,
                 captureEncoding = wave?.Encoding.ToString(),
