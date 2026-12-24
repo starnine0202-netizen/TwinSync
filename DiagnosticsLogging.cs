@@ -93,7 +93,7 @@ public partial class MainWindow
                     volumePercent = route.VolumePercent,
                     viewModelQueueMs = vm?.QueueMilliseconds,
                     queueAverageMs = vm?.Observation.AverageMs,
-                    queueMinimumMs = vm?.Observation.Count > 0 ? vm.Observation.MinMs : (int?)null,
+                    queueMinimumMs = vm != null && vm.Observation.Count > 0 ? vm.Observation.MinMs : (int?)null,
                     queuePeakMs = vm?.Observation.MaxMs,
                     queueSampleCount = vm?.Observation.Count,
                     autoQueueStatus = vm?.AutoQueueStatusText,
@@ -127,6 +127,20 @@ public partial class MainWindow
                 bitsPerSample = wave?.BitsPerSample,
                 captureEncoding = wave?.Encoding.ToString(),
                 sessionFaulted,
+                humanInTheLoop = new
+                {
+                    enabled = learner.Enabled,
+                    queueCriterionEnabled = learner.QueueCriterionEnabled,
+                    queueInfluencePercent = learner.QueueInfluencePercent
+                },
+                availableOutputDevices = outputDevices.Select(vm => new
+                {
+                    vm.DeviceId,
+                    vm.Name,
+                    vm.IsSelected,
+                    vm.IsSource,
+                    vm.EndpointStatus
+                }).ToArray(),
                 status = StatusText.Text,
                 health = HealthText.Text,
                 outputs
