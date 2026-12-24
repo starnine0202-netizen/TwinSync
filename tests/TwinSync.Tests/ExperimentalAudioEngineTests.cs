@@ -1,5 +1,6 @@
 using TwinSync.ExperimentalAudioEngine;
 using Xunit;
+using NAudio.Wave;
 
 namespace TwinSync.Tests;
 
@@ -118,6 +119,47 @@ public sealed class ExperimentalAudioEngineTests
 
         Assert.False(result.IsValid);
         Assert.Equal("invalid endpoint clock sample", result.Status);
+    }
+
+    [Fact]
+    public void FloatQueueProvider_CountsInputRequestedAndConsumedFrames()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var provider = new FloatQueueProvider(format, capacitySeconds: 1)
+        {
+            DelayMs = 0,
+            BufferMs = 20,
+            DriftCorrection = false
+        };
+
+        const int inputFrames = 2_048;
+        const int requestedFrames = 1_024;
+        var input = new byte[inputFrames * format.BlockAlign];
+        var output = new byte[requestedFrames * format.BlockAlign];
+        provider.Write(input, 0, input.Length);
+        provider.Read(output, 0, output.Length);
+
+        Assert.Equal(inputFrames, provider.InputFramesReceived);
+        Assert.Equal(inputFrames, provider.InputFramesEnqueued);
+        Assert.Equal(requestedFrames, provider.OutputFramesRequested);
+        Assert.Equal(requestedFrames, provider.SourceFramesConsumed);
+        Assert.Equal(0, provider.OverflowFrames);
+    }
+
+    [Fact]
+    public void FloatQueueProvider_CountsOverflowSeparately()
+    {
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var provider = new FloatQueueProvider(format, capacitySeconds: 1);
+
+        const int firstFrames = 40_000;
+        const int secondFrames = 20_000;
+        provider.Write(new byte[firstFrames * format.BlockAlign], 0, firstFrames * format.BlockAlign);
+        provider.Write(new byte[secondFrames * format.BlockAlign], 0, secondFrames * format.BlockAlign);
+
+        Assert.Equal(firstFrames + secondFrames, provider.InputFramesReceived);
+        Assert.Equal(firstFrames + secondFrames, provider.InputFramesEnqueued);
+        Assert.Equal(12_000, provider.OverflowFrames);
     }
 
     [Fact]
