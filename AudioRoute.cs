@@ -10,6 +10,8 @@ internal sealed class AudioRoute : IDisposable
 {
     private readonly FloatQueueProvider provider;
     private readonly WasapiOut output;
+    private readonly QueueAutoTuner autoQueueTuner = new();
+    private bool autoQueueEnabled;
     private bool disposed;
 
     public string DeviceId { get; }
@@ -37,9 +39,37 @@ internal sealed class AudioRoute : IDisposable
     public int VolumePercent { get => provider.VolumePercent; set => provider.VolumePercent = Math.Clamp(value, 0, 100); }
     public int DelayMs { get => provider.DelayMs; set => provider.DelayMs = Math.Clamp(value, 0, 1500); }
     public int BufferMs { get => provider.BufferMs; set => provider.BufferMs = Math.Clamp(value, 20, 500); }
+    public int EffectiveBufferMs => provider.BufferMs;
+    public bool AutoQueueEnabled => autoQueueEnabled;
     public bool DriftCorrection { get => provider.DriftCorrection; set => provider.DriftCorrection = value; }
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
     public void Start() => output.Play();
+
+    public void SetAutoQueueEnabled(bool enabled, int manualBufferMs)
+    {
+        autoQueueEnabled = enabled;
+        provider.BufferMs = Math.Clamp(manualBufferMs, 20, 500);
+        autoQueueTuner.Reset();
+        provider.ResetWindowMetrics();
+    }
+
+    public void SetManualBuffer(int bufferMs)
+    {
+        provider.BufferMs = Math.Clamp(bufferMs, 20, 500);
+        autoQueueTuner.Reset();
+        provider.ResetWindowMetrics();
+    }
+
+    public string UpdateAutoQueue()
+    {
+        if (!autoQueueEnabled) return "manual control";
+        var metrics = provider.TakeWindowMetrics();
+        var update = autoQueueTuner.Observe(metrics, provider.BufferMs, provider.SampleRate);
+        if (update.Changed)
+            provider.BufferMs = update.BufferMs;
+        return update.Status;
+    }
+
     public void Write(byte[] data, int count) { if (!disposed) provider.Write(data, 0, count); }
     public void PlayTestTone() => provider.WriteTestTone(660, 0.35f, 500);
 
@@ -63,6 +93,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private readonly int capacityFrames;
     private int readFrame, writeFrame, queuedFrames;
     private double fractionalRead;
+    private bool hasPrimed;
+    private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
     private int volumePercent = 100, delayMs, bufferMs = 100, driftCorrection = 1;
 
     public WaveFormat WaveFormat => format;
@@ -71,6 +103,29 @@ internal sealed class FloatQueueProvider : IWaveProvider
     public int BufferMs { get => Volatile.Read(ref bufferMs); set => Volatile.Write(ref bufferMs, value); }
     public bool DriftCorrection { get => Volatile.Read(ref driftCorrection) != 0; set => Volatile.Write(ref driftCorrection, value ? 1 : 0); }
     public int QueuedMilliseconds { get { lock (gate) return queuedFrames * 1000 / sampleRate; } }
+    public int SampleRate => sampleRate;
+
+    public QueueWindowMetrics TakeWindowMetrics()
+    {
+        lock (gate)
+        {
+            var result = new QueueWindowMetrics(windowInputFrames, windowRequestedFrames, windowStarvedFrames, hasPrimed);
+            windowInputFrames = 0;
+            windowRequestedFrames = 0;
+            windowStarvedFrames = 0;
+            return result;
+        }
+    }
+
+    public void ResetWindowMetrics()
+    {
+        lock (gate)
+        {
+            windowInputFrames = 0;
+            windowRequestedFrames = 0;
+            windowStarvedFrames = 0;
+        }
+    }
 
     public FloatQueueProvider(WaveFormat waveFormat, int capacitySeconds)
     {
@@ -116,6 +171,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
             writeFrame = (writeFrame + incomingFrames) % capacityFrames;
             queuedFrames += incomingFrames;
+            windowInputFrames += incomingFrames;
         }
     }
 
@@ -133,6 +189,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 writeFrame = (writeFrame + 1) % capacityFrames;
                 queuedFrames++;
             }
+            windowInputFrames += frames;
         }
     }
 
@@ -148,6 +205,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
         lock (gate)
         {
+            windowRequestedFrames += framesRequested;
             int targetFrames = Math.Clamp((DelayMs + BufferMs) * sampleRate / 1000, 0, capacityFrames - 4);
             double ratio = 1.0;
             if (DriftCorrection)
@@ -158,7 +216,12 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
             for (int f = 0; f < framesRequested; f++)
             {
-                if (queuedFrames <= targetFrames || queuedFrames == 0) continue;
+                if (queuedFrames <= targetFrames || queuedFrames == 0)
+                {
+                    if (hasPrimed) windowStarvedFrames++;
+                    continue;
+                }
+                hasPrimed = true;
                 int nextFrame = queuedFrames > 1 ? (readFrame + 1) % capacityFrames : readFrame;
                 int firstIndex = readFrame * channels;
                 int secondIndex = nextFrame * channels;

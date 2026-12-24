@@ -14,6 +14,9 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     private int delayMs;
     private int bufferMs;
     private bool driftCorrection;
+    private bool autoQueueEnabled;
+    private int effectiveBufferMs;
+    private string autoQueueStatusText = "MANUAL · automatic queue is off";
     private int queueMilliseconds = -1;
 
     public MMDevice Device { get; }
@@ -72,7 +75,33 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     public int BufferMs
     {
         get => bufferMs;
-        set => Set(ref bufferMs, Math.Clamp(value, 20, 500));
+        set
+        {
+            if (Set(ref bufferMs, Math.Clamp(value, 20, 500)) && !AutoQueueEnabled)
+                UpdateAutoQueue(bufferMs, "manual mode");
+        }
+    }
+
+    public bool AutoQueueEnabled
+    {
+        get => autoQueueEnabled;
+        set
+        {
+            if (Set(ref autoQueueEnabled, value))
+                UpdateAutoQueue(effectiveBufferMs, value ? "warming up" : "manual buffer restored");
+        }
+    }
+
+    public int EffectiveBufferMs
+    {
+        get => effectiveBufferMs;
+        private set => Set(ref effectiveBufferMs, Math.Clamp(value, 20, 500));
+    }
+
+    public string AutoQueueStatusText
+    {
+        get => autoQueueStatusText;
+        private set => Set(ref autoQueueStatusText, value);
     }
 
     public bool DriftCorrection
@@ -102,7 +131,12 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
         delayMs = Math.Clamp(profile.DelayMs, 0, 1500);
         bufferMs = Math.Clamp(profile.BufferMs, 20, 500);
         driftCorrection = profile.DriftCorrection;
+        autoQueueEnabled = profile.AutoQueueEnabled;
+        effectiveBufferMs = Math.Clamp(profile.BufferMs, 20, 500);
         isSelected = profile.Selected;
+        AutoQueueStatusText = autoQueueEnabled
+            ? $"AUTO · starting at {effectiveBufferMs} ms"
+            : $"MANUAL · {bufferMs} ms";
     }
 
     public void SetRoutingState(bool routing) => IsRouting = routing;
@@ -110,6 +144,14 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     public void SetCaptureSource(string? sourceId) => IsSource = string.Equals(DeviceId, sourceId, StringComparison.OrdinalIgnoreCase);
 
     public void UpdateQueue(int milliseconds) => QueueMilliseconds = milliseconds;
+
+    public void UpdateAutoQueue(int effectiveBuffer, string status)
+    {
+        EffectiveBufferMs = effectiveBuffer;
+        AutoQueueStatusText = AutoQueueEnabled
+            ? $"AUTO · {EffectiveBufferMs} ms · {status}"
+            : $"MANUAL · {BufferMs} ms";
+    }
 
     public OutputProfile ToProfile()
     {
@@ -119,6 +161,7 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
             DelayMs = DelayMs,
             BufferMs = BufferMs,
             DriftCorrection = DriftCorrection,
+            AutoQueueEnabled = AutoQueueEnabled,
             Selected = IsSelected,
             SelectionConfigured = true
         };

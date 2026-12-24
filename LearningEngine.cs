@@ -69,11 +69,12 @@ internal sealed class LearningEngine
             Volume = settings.Volume,
             DelayMs = settings.DelayMs,
             BufferMs = settings.BufferMs,
-            DriftCorrection = settings.DriftCorrection
+            DriftCorrection = settings.DriftCorrection,
+            AutoQueueEnabled = settings.AutoQueueEnabled
         });
     }
 
-    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable, int queueAverageMs, int queueMinMs, int queuePeakMs, int queueSamples)
+    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable, int queueAverageMs, int queueMinMs, int queuePeakMs, int queueSamples, int effectiveBufferMs)
     {
         if (!Enabled || seconds < 10) return;
 
@@ -89,7 +90,8 @@ internal sealed class LearningEngine
                 Volume = settings.Volume,
                 DelayMs = settings.DelayMs,
                 BufferMs = settings.BufferMs,
-                DriftCorrection = settings.DriftCorrection
+                DriftCorrection = settings.DriftCorrection,
+                AutoQueueEnabled = settings.AutoQueueEnabled
             };
             device.Configurations.Add(candidate);
         }
@@ -104,6 +106,8 @@ internal sealed class LearningEngine
         candidate.LastUsedUtc = DateTime.UtcNow;
         if (queueSamples > 0)
         {
+            candidate.TotalEffectiveBufferMilliseconds += (long)effectiveBufferMs * queueSamples;
+            candidate.EffectiveBufferSamples += queueSamples;
             candidate.TotalQueueMilliseconds += (long)queueAverageMs * queueSamples;
             candidate.QueueSamples += queueSamples;
             candidate.PeakQueueMs = Math.Max(candidate.PeakQueueMs, queuePeakMs);
@@ -123,6 +127,8 @@ internal sealed class LearningEngine
             DelayMs = settings.DelayMs,
             BufferMs = settings.BufferMs,
             DriftCorrection = settings.DriftCorrection,
+            AutoQueueEnabled = settings.AutoQueueEnabled,
+            EffectiveBufferMs = effectiveBufferMs,
             QueueAverageMs = queueAverageMs,
             QueueMinMs = queueMinMs,
             QueuePeakMs = queuePeakMs,
@@ -219,7 +225,10 @@ internal sealed class LearningEngine
                 if (QueueCriterionEnabled && QueueInfluencePercent > 0 && x.QueueSamples > 0)
                 {
                     double averageQueue = (double)x.TotalQueueMilliseconds / x.QueueSamples;
-                    double targetQueue = x.DelayMs + x.BufferMs;
+                    double learnedBuffer = x.AutoQueueEnabled && x.EffectiveBufferSamples > 0
+                        ? (double)x.TotalEffectiveBufferMilliseconds / x.EffectiveBufferSamples
+                        : x.BufferMs;
+                    double targetQueue = x.DelayMs + learnedBuffer;
                     double averageError = Math.Abs(averageQueue - targetQueue);
                     double queueSpread = Math.Max(0, x.PeakQueueMs - x.MinQueueMs);
                     double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
@@ -236,7 +245,8 @@ internal sealed class LearningEngine
             Volume = best.Volume,
             DelayMs = best.DelayMs,
             BufferMs = best.BufferMs,
-            DriftCorrection = best.DriftCorrection
+            DriftCorrection = best.DriftCorrection,
+            AutoQueueEnabled = best.AutoQueueEnabled
         };
     }
 
@@ -318,7 +328,8 @@ internal sealed class LearningEngine
         c.Volume == p.Volume &&
         c.DelayMs == p.DelayMs &&
         c.BufferMs == p.BufferMs &&
-        c.DriftCorrection == p.DriftCorrection;
+        c.DriftCorrection == p.DriftCorrection &&
+        c.AutoQueueEnabled == p.AutoQueueEnabled;
 
     private sealed class LearningStore
     {
@@ -375,6 +386,9 @@ internal sealed class LearningEngine
         public int DelayMs { get; set; }
         public int BufferMs { get; set; }
         public bool DriftCorrection { get; set; }
+        public bool AutoQueueEnabled { get; set; }
+        public long TotalEffectiveBufferMilliseconds { get; set; }
+        public int EffectiveBufferSamples { get; set; }
         public int Sessions { get; set; }
         public int StableSessions { get; set; }
         public double TotalSeconds { get; set; }
@@ -398,6 +412,8 @@ internal sealed class LearningEngine
         public int DelayMs { get; set; }
         public int BufferMs { get; set; }
         public bool DriftCorrection { get; set; }
+        public bool AutoQueueEnabled { get; set; }
+        public int EffectiveBufferMs { get; set; } = 100;
         public int QueueAverageMs { get; set; }
         public int QueueMinMs { get; set; }
         public int QueuePeakMs { get; set; }

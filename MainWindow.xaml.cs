@@ -248,6 +248,19 @@ public partial class MainWindow : Window
             ScheduleProfileSave();
             return;
         }
+        if (e.PropertyName == nameof(OutputDeviceViewModel.AutoQueueEnabled))
+        {
+            profiles[vm.DeviceId] = vm.ToProfile();
+            if (routes.TryGetValue(vm.DeviceId, out var activeRoute))
+            {
+                activeRoute.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
+                vm.UpdateAutoQueue(activeRoute.EffectiveBufferMs,
+                    vm.AutoQueueEnabled ? "warming up" : "manual buffer restored");
+            }
+            pendingLearningDevices.Add(vm.DeviceId);
+            ScheduleProfileSave();
+            return;
+        }
         if (e.PropertyName is nameof(OutputDeviceViewModel.Volume) or nameof(OutputDeviceViewModel.DelayMs)
             or nameof(OutputDeviceViewModel.BufferMs) or nameof(OutputDeviceViewModel.DriftCorrection))
         {
@@ -257,8 +270,11 @@ public partial class MainWindow : Window
             {
                 route.VolumePercent = vm.Volume;
                 route.DelayMs = vm.DelayMs;
-                route.BufferMs = vm.BufferMs;
+                if (e.PropertyName == nameof(OutputDeviceViewModel.BufferMs))
+                    route.SetManualBuffer(vm.BufferMs);
                 route.DriftCorrection = vm.DriftCorrection;
+                vm.UpdateAutoQueue(route.EffectiveBufferMs,
+                    route.AutoQueueEnabled ? "manual base changed · recalibrating" : "manual mode");
             }
             ScheduleProfileSave();
         }
@@ -315,6 +331,9 @@ public partial class MainWindow : Window
                     DriftCorrection = vm.DriftCorrection
                 };
                 route.Faulted += Route_Faulted;
+                route.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
+                vm.UpdateAutoQueue(route.EffectiveBufferMs,
+                    vm.AutoQueueEnabled ? "warming up" : "manual mode");
                 route.Start();
                 routes.Add(vm.DeviceId, route);
                 vm.SetRoutingState(true);
@@ -400,11 +419,12 @@ public partial class MainWindow : Window
                 var q = vm.Observation;
                 routeObservations.Add(q);
                 var settings = vm.ToProfile();
-                bool routeStable = IsQueueSessionStable(settings, q);
+                int effectiveBufferMs = pair.Value.EffectiveBufferMs;
+                bool routeStable = IsQueueSessionStable(settings, q, effectiveBufferMs);
                 allRoutesStable &= routeStable;
                 learner.RecordSession(pair.Key, vm.Name, settings, seconds,
                     !sessionFaulted && routeStable,
-                    q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count);
+                    q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count, effectiveBufferMs);
             }
 
             if (!string.IsNullOrWhiteSpace(activeCaptureSourceId) && routeObservations.Count > 0)
@@ -492,15 +512,25 @@ public partial class MainWindow : Window
             int ms = pair.Value.QueuedMilliseconds;
             vm.Observation.Add(ms);
             vm.UpdateQueue(ms);
+
+            if (pair.Value.AutoQueueEnabled)
+            {
+                string autoStatus = pair.Value.UpdateAutoQueue();
+                vm.UpdateAutoQueue(pair.Value.EffectiveBufferMs, autoStatus);
+            }
+            else
+            {
+                vm.UpdateAutoQueue(vm.BufferMs, "manual mode");
+            }
         }
     }
 
-    private static bool IsQueueSessionStable(OutputProfile settings, QueueObservation queue)
+    private static bool IsQueueSessionStable(OutputProfile settings, QueueObservation queue, int effectiveBufferMs)
     {
         if (queue.Count < 8) return false;
-        int target = settings.DelayMs + settings.BufferMs;
-        int tolerance = Math.Max(60, settings.BufferMs * 3 / 4);
-        int allowedPeak = target + Math.Max(300, settings.BufferMs * 2);
+        int target = settings.DelayMs + effectiveBufferMs;
+        int tolerance = Math.Max(60, effectiveBufferMs * 3 / 4);
+        int allowedPeak = target + Math.Max(300, effectiveBufferMs * 2);
         return Math.Abs(queue.AverageMs - target) <= tolerance &&
                queue.MaxMs <= allowedPeak &&
                queue.MaxMs - queue.MinMs <= Math.Max(450, settings.BufferMs * 3);
@@ -528,6 +558,7 @@ public partial class MainWindow : Window
             vm.DelayMs = recommendation.DelayMs;
             vm.BufferMs = recommendation.BufferMs;
             vm.DriftCorrection = recommendation.DriftCorrection;
+            vm.AutoQueueEnabled = recommendation.AutoQueueEnabled;
             applied++;
         }
         SaveProfiles();
@@ -619,6 +650,7 @@ internal sealed class OutputProfile
     public int DelayMs { get; set; }
     public int BufferMs { get; set; } = 100;
     public bool DriftCorrection { get; set; } = true;
+    public bool AutoQueueEnabled { get; set; }
     public bool Selected { get; set; }
     public bool SelectionConfigured { get; set; }
 }
