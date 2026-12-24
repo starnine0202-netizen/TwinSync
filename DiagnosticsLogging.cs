@@ -86,7 +86,9 @@ public partial class MainWindow
             var masterFrameComparison = MasterFrameSkewCalculator.Compare(
                 masterFramePositions,
                 sampleRate: Math.Max(1, wave?.SampleRate ?? 1),
-                timestampFrequency: Stopwatch.Frequency);
+                timestampFrequency: Stopwatch.Frequency,
+                comparisonTimestampTicks: Stopwatch.GetTimestamp(),
+                maximumSampleAgeMilliseconds: 500);
             var outputs = routes.Select(pair =>
             {
                 var route = pair.Value;
@@ -200,7 +202,9 @@ public partial class MainWindow
                     spreadFrames = masterFrameComparison.IsComparable ? (long?)masterFrameComparison.SpreadFrames : null,
                     spreadMilliseconds = masterFrameComparison.IsComparable ? (double?)masterFrameComparison.SpreadMilliseconds : null,
                     timestampSpreadMilliseconds = masterFrameComparison.TimestampSpreadMilliseconds,
+                    sampleAgeMilliseconds = masterFrameComparison.SampleAgeMilliseconds,
                     maxAllowedTimestampSpreadMilliseconds = 50.0,
+                    maxAllowedSampleAgeMilliseconds = 500.0,
                     interpretation = "render/source-consumption position only; includes configured per-output queue delay and is not acoustic speaker skew"
                 },
                 outputs
