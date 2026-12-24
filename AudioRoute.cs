@@ -12,7 +12,7 @@ internal sealed class AudioRoute : IDisposable
 {
     private readonly FloatQueueProvider provider;
     private readonly WasapiOut output;
-    private readonly WaveFormat endpointWaveFormat;
+    private readonly WaveFormat positionWaveFormat;
     private readonly QueueAutoTuner autoQueueTuner = new();
     private readonly EndpointClockMonitor endpointClockMonitor;
     private readonly object endpointClockGate = new();
@@ -40,12 +40,13 @@ internal sealed class AudioRoute : IDisposable
         output.PlaybackStopped += Output_PlaybackStopped;
         output.Init(provider);
 
-        // Use the format reported by the initialized WASAPI endpoint.
-        // GetPosition() is expressed in output-device bytes, not source-reader bytes.
-        endpointWaveFormat = output.OutputWaveFormat ?? sourceFormat;
+        // NAudio 2.2.1 maps IAudioClock position into bytes using OutputWaveFormat.
+        // In shared mode this is the provider stream format, which may be converted
+        // by the Windows audio engine to the endpoint mix format.
+        positionWaveFormat = output.OutputWaveFormat ?? sourceFormat;
         endpointClockMonitor = new EndpointClockMonitor(
-            endpointWaveFormat.SampleRate,
-            endpointWaveFormat.BlockAlign,
+            positionWaveFormat.SampleRate,
+            positionWaveFormat.BlockAlign,
             Stopwatch.Frequency);
         endpointClockTimer = new Timer(
             EndpointClockTimer_Tick, null, Timeout.Infinite, Timeout.Infinite);
@@ -74,8 +75,8 @@ internal sealed class AudioRoute : IDisposable
     public long CapturePacketsReceived => Interlocked.Read(ref capturePacketsReceived);
     public long LatestMasterFrameEnd => Interlocked.Read(ref latestMasterFrameEnd);
     public long LatestCaptureTimestampTicks => Interlocked.Read(ref latestCaptureTimestampTicks);
-    public int EndpointSampleRate => endpointWaveFormat.SampleRate;
-    public int EndpointBlockAlign => endpointWaveFormat.BlockAlign;
+    public int PositionSampleRate => positionWaveFormat.SampleRate;
+    public int PositionBlockAlign => positionWaveFormat.BlockAlign;
 
     /// <summary>
     /// Latest background sample of WASAPI's endpoint position. The sample is
@@ -98,9 +99,10 @@ internal sealed class AudioRoute : IDisposable
 
             try
             {
-                // NAudio 2.2.1 GetPosition() uses IAudioClock and internally
-                // adjusts its position to the current QPC. Timestamp immediately
-                // after the call to keep the external monotonic time close to it.
+                // NAudio 2.2.1 GetPosition() uses IAudioClock and internally adjusts
+                // its position to the current QPC. Its byte count is mapped to
+                // OutputWaveFormat (the provider format in shared mode). Timestamp
+                // immediately after the call to keep monotonic time closely aligned.
                 long positionBytes = output.GetPosition();
                 long timestampTicks = Stopwatch.GetTimestamp();
                 latestEndpointClockSample = endpointClockMonitor.Observe(
