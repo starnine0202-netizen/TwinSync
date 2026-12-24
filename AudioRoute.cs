@@ -103,6 +103,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private const double MaxSoftSyncCorrection = 0.0025;
     private const double SoftSyncDeadbandSeconds = 0.010;
     private const double SoftSyncWindowSeconds = 5.0;
+    private const double SoftSyncRampTimeSeconds = 0.35;
     private readonly WaveFormat format;
     private readonly int channels;
     private readonly int sampleRate;
@@ -115,6 +116,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private bool driftFilterInitialized;
     private int driftCorrectionPpm;
     private double softSyncCorrection;
+    private double softSyncTargetCorrection;
     private double softSyncRemainingSeconds;
     private bool hasPrimed;
     private bool isPrimed;
@@ -188,17 +190,17 @@ internal sealed class FloatQueueProvider : IWaveProvider
             double queueErrorSeconds = (double)(queuedFrames - targetFrames) / sampleRate;
             if (Math.Abs(queueErrorSeconds) < SoftSyncDeadbandSeconds)
             {
-                softSyncCorrection = 0;
+                softSyncTargetCorrection = 0;
                 softSyncRemainingSeconds = 0;
                 return 0;
             }
 
-            softSyncCorrection = Math.Clamp(
+            softSyncTargetCorrection = Math.Clamp(
                 queueErrorSeconds * SoftSyncGain,
                 -MaxSoftSyncCorrection,
                 MaxSoftSyncCorrection);
             softSyncRemainingSeconds = SoftSyncWindowSeconds;
-            return (int)Math.Round(softSyncCorrection * 1_000_000.0);
+            return (int)Math.Round(softSyncTargetCorrection * 1_000_000.0);
         }
     }
 
@@ -388,6 +390,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
         if (!isPrimed || queuedFrames <= 0)
         {
             softSyncCorrection = 0;
+            softSyncTargetCorrection = 0;
             softSyncRemainingSeconds = 0;
             Volatile.Write(ref driftCorrectionPpm, 0);
             return 1.0;
@@ -431,17 +434,20 @@ internal sealed class FloatQueueProvider : IWaveProvider
         {
             ResetDriftControllerUnsafe();
             softSyncCorrection = 0;
+            softSyncTargetCorrection = 0;
             softSyncRemainingSeconds = 0;
         }
 
-        double softSync = 0;
+        double desiredSoftSync = softSyncRemainingSeconds > 0 ? softSyncTargetCorrection : 0;
+        double softSyncRamp = 1.0 - Math.Exp(-elapsedSeconds / SoftSyncRampTimeSeconds);
+        softSyncCorrection += softSyncRamp * (desiredSoftSync - softSyncCorrection);
         if (softSyncRemainingSeconds > 0)
         {
-            softSync = softSyncCorrection;
             softSyncRemainingSeconds = Math.Max(0, softSyncRemainingSeconds - elapsedSeconds);
             if (softSyncRemainingSeconds <= 0)
-                softSyncCorrection = 0;
+                softSyncTargetCorrection = 0;
         }
+        double softSync = softSyncCorrection;
 
         double correction = Math.Clamp(
             proportional + integral + softSync,
