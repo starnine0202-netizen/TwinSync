@@ -1,0 +1,204 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+
+namespace TwinSync;
+
+internal sealed class LearningEngine
+{
+    private const int MaxEvents = 2000;
+    private readonly string path = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "TwinSync", "learning.json");
+
+    private LearningStore store = new();
+
+    public bool Enabled
+    {
+        get => store.Enabled;
+        set => store.Enabled = value;
+    }
+
+    public int AdjustmentCount => store.Devices.Values.Sum(x => x.Adjustments);
+    public int SessionCount => store.Devices.Values.Sum(x => x.Sessions);
+    public int LearnedDeviceCount => store.Devices.Values.Count(x =>
+        x.Configurations.Any(c => c.StableSessions >= 2 && c.StableSeconds >= 90));
+
+    public LearningEngine()
+    {
+        try
+        {
+            if (File.Exists(path))
+                store = JsonSerializer.Deserialize<LearningStore>(File.ReadAllText(path)) ?? new LearningStore();
+        }
+        catch
+        {
+            store = new LearningStore();
+        }
+    }
+
+    public void RecordAdjustment(string id, string name, OutputProfile settings)
+    {
+        if (!Enabled) return;
+
+        var device = GetDevice(id, name);
+        device.Adjustments++;
+        device.LastSeenUtc = DateTime.UtcNow;
+        AddEvent(new LearningEvent
+        {
+            Type = "settings-adjusted",
+            DeviceId = id,
+            DeviceName = name,
+            Utc = DateTime.UtcNow,
+            Volume = settings.Volume,
+            DelayMs = settings.DelayMs,
+            BufferMs = settings.BufferMs,
+            DriftCorrection = settings.DriftCorrection
+        });
+    }
+
+    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable)
+    {
+        if (!Enabled || seconds < 10) return;
+
+        var device = GetDevice(id, name);
+        device.Sessions++;
+        device.LastSeenUtc = DateTime.UtcNow;
+
+        var candidate = device.Configurations.FirstOrDefault(x => Matches(x, settings));
+        if (candidate == null)
+        {
+            candidate = new LearnedConfiguration
+            {
+                Volume = settings.Volume,
+                DelayMs = settings.DelayMs,
+                BufferMs = settings.BufferMs,
+                DriftCorrection = settings.DriftCorrection
+            };
+            device.Configurations.Add(candidate);
+        }
+
+        candidate.Sessions++;
+        candidate.TotalSeconds += seconds;
+        if (stable)
+        {
+            candidate.StableSessions++;
+            candidate.StableSeconds += seconds;
+        }
+        candidate.LastUsedUtc = DateTime.UtcNow;
+
+        AddEvent(new LearningEvent
+        {
+            Type = stable ? "stable-session" : "session",
+            DeviceId = id,
+            DeviceName = name,
+            Utc = DateTime.UtcNow,
+            DurationSeconds = Math.Round(seconds),
+            Volume = settings.Volume,
+            DelayMs = settings.DelayMs,
+            BufferMs = settings.BufferMs,
+            DriftCorrection = settings.DriftCorrection
+        });
+    }
+
+    public OutputProfile? GetRecommendation(string id)
+    {
+        if (!Enabled || !store.Devices.TryGetValue(id, out var device)) return null;
+
+        var best = device.Configurations
+            .Where(x => x.StableSessions >= 2 && x.StableSeconds >= 90)
+            .OrderByDescending(x => x.StableSeconds + x.StableSessions * 45)
+            .FirstOrDefault();
+
+        if (best == null) return null;
+        return new OutputProfile
+        {
+            Volume = best.Volume,
+            DelayMs = best.DelayMs,
+            BufferMs = best.BufferMs,
+            DriftCorrection = best.DriftCorrection
+        };
+    }
+
+    public void Save()
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            File.WriteAllText(path, JsonSerializer.Serialize(store, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch
+        {
+            // Learning is optional. A storage failure must never interrupt audio routing.
+        }
+    }
+
+    private LearnedDevice GetDevice(string id, string name)
+    {
+        if (!store.Devices.TryGetValue(id, out var device))
+        {
+            device = new LearnedDevice();
+            store.Devices[id] = device;
+        }
+        device.DeviceName = name;
+        return device;
+    }
+
+    private void AddEvent(LearningEvent entry)
+    {
+        store.Events.Add(entry);
+        if (store.Events.Count > MaxEvents)
+            store.Events.RemoveRange(0, store.Events.Count - MaxEvents);
+    }
+
+    private static bool Matches(LearnedConfiguration c, OutputProfile p) =>
+        c.Volume == p.Volume &&
+        c.DelayMs == p.DelayMs &&
+        c.BufferMs == p.BufferMs &&
+        c.DriftCorrection == p.DriftCorrection;
+
+    private sealed class LearningStore
+    {
+        public bool Enabled { get; set; } = true;
+        public Dictionary<string, LearnedDevice> Devices { get; set; } = new();
+        public List<LearningEvent> Events { get; set; } = new();
+    }
+
+    private sealed class LearnedDevice
+    {
+        public string DeviceName { get; set; } = "";
+        public int Adjustments { get; set; }
+        public int Sessions { get; set; }
+        public DateTime LastSeenUtc { get; set; }
+        public List<LearnedConfiguration> Configurations { get; set; } = new();
+    }
+
+    private sealed class LearnedConfiguration
+    {
+        public int Volume { get; set; }
+        public int DelayMs { get; set; }
+        public int BufferMs { get; set; }
+        public bool DriftCorrection { get; set; }
+        public int Sessions { get; set; }
+        public int StableSessions { get; set; }
+        public double TotalSeconds { get; set; }
+        public double StableSeconds { get; set; }
+        public DateTime LastUsedUtc { get; set; }
+    }
+
+    private sealed class LearningEvent
+    {
+        public string Type { get; set; } = "";
+        public string DeviceId { get; set; } = "";
+        public string DeviceName { get; set; } = "";
+        public DateTime Utc { get; set; }
+        public double DurationSeconds { get; set; }
+        public int Volume { get; set; }
+        public int DelayMs { get; set; }
+        public int BufferMs { get; set; }
+        public bool DriftCorrection { get; set; }
+    }
+}
