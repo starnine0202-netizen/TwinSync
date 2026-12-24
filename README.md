@@ -11,6 +11,7 @@ Windows 10/11 WPF application for routing one WASAPI playback loopback source to
 - Local Human-in-the-Loop learning records manual changes and stable sessions, including Queue averages, minimums, peaks, and Queue-target deviation for both outputs and capture sources.
 - Learning only proposes settings. Recommendations require an explicit user action; manual controls are never removed or overwritten automatically.
 - Queue health has a configurable Human-in-the-Loop scoring influence. Per-output live diagnostics show the effective queue target, rolling session average, minimum, peak, and whether the current queue is below reserve, in range, or carrying excess delay.
+- Auto Queue evaluates 2-second windows of measured queue average/minimum/peak and genuine empty-queue frames. It lowers the runtime buffer by 5 ms only after repeated stable windows, raises it by 10 ms when reserve is breached, and never changes the saved manual buffer base or Delay.
 - One shared capture stream feeds independent bounded float queues. Test tone, device refresh, output-fault reporting, and Bluetooth Settings shortcut are included.
 
 ## Build
