@@ -72,6 +72,8 @@ internal sealed class AudioRoute : IDisposable
     public long OverflowFrames => provider.OverflowFrames;
     public long OutputFramesRequested => provider.OutputFramesRequested;
     public long SourceFramesConsumed => provider.SourceFramesConsumed;
+    public long LatestMasterFrameConsumed => provider.LatestMasterFrameConsumed;
+    public long LatestMasterFrameConsumedTimestampTicks => provider.LatestMasterFrameConsumedTimestampTicks;
     public long CapturePacketsReceived => Interlocked.Read(ref capturePacketsReceived);
     public long LatestMasterFrameEnd => Interlocked.Read(ref latestMasterFrameEnd);
     public long LatestCaptureTimestampTicks => Interlocked.Read(ref latestCaptureTimestampTicks);
@@ -155,7 +157,7 @@ internal sealed class AudioRoute : IDisposable
     public void Write(byte[] data, int count, long firstMasterFrame, long captureTimestampTicks)
     {
         if (disposed) return;
-        provider.Write(data, 0, count);
+        provider.Write(data, 0, count, firstMasterFrame);
 
         int frames = count / provider.WaveFormat.BlockAlign;
         if (frames <= 0 || firstMasterFrame < 0) return;
@@ -198,6 +200,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private readonly int channels;
     private readonly int sampleRate;
     private readonly float[] ring;
+    // One source-master-frame tag per ring frame. -1 marks synthetic/untagged audio.
+    private readonly long[] masterFrameRing;
     private readonly int capacityFrames;
     private int readFrame, writeFrame, queuedFrames;
     private double fractionalRead;
@@ -216,6 +220,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private long totalOverflowFrames;
     private long totalOutputFramesRequested;
     private long totalSourceFramesConsumed;
+    private long latestMasterFrameConsumed = -1;
+    private long latestMasterFrameConsumedTimestampTicks;
     private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
     private long windowQueueFramesTotal, windowQueueSamples;
     private long windowQueueMinFrames = long.MaxValue, windowQueueMaxFrames;
@@ -245,6 +251,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     public long OverflowFrames => Interlocked.Read(ref totalOverflowFrames);
     public long OutputFramesRequested => Interlocked.Read(ref totalOutputFramesRequested);
     public long SourceFramesConsumed => Interlocked.Read(ref totalSourceFramesConsumed);
+    public long LatestMasterFrameConsumed => Interlocked.Read(ref latestMasterFrameConsumed);
+    public long LatestMasterFrameConsumedTimestampTicks => Interlocked.Read(ref latestMasterFrameConsumedTimestampTicks);
 
     public void SetAudioEnhancement(int boost, int bass, int lowMid, int mid, int presence, int treble)
     {
@@ -322,10 +330,15 @@ internal sealed class FloatQueueProvider : IWaveProvider
         sampleRate = waveFormat.SampleRate;
         capacityFrames = sampleRate * capacitySeconds;
         ring = new float[capacityFrames * channels];
+        masterFrameRing = new long[capacityFrames];
+        Array.Fill(masterFrameRing, -1L);
         equalizer = new AudioEqualizer(sampleRate, channels);
     }
 
-    public void Write(byte[] data, int offset, int count)
+    public void Write(byte[] data, int offset, int count) =>
+        Write(data, offset, count, firstMasterFrame: -1);
+
+    public void Write(byte[] data, int offset, int count, long firstMasterFrame)
     {
         int incomingFrames = count / format.BlockAlign;
         if (incomingFrames <= 0) return;
@@ -338,6 +351,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
             skippedFrames = incomingFrames - capacityFrames;
             offset += skippedFrames * format.BlockAlign;
             incomingFrames = capacityFrames;
+            if (firstMasterFrame >= 0)
+                firstMasterFrame += skippedFrames;
         }
 
         if (skippedFrames > 0)
@@ -367,6 +382,14 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 Buffer.BlockCopy(data, offset + firstBytes, ring, 0, remainingBytes);
             }
 
+            // Tag both contiguous ring segments with their original capture-frame
+            // positions. This is metadata only and does not alter sample values.
+            for (int i = 0; i < firstFrames; i++)
+                masterFrameRing[writeFrame + i] = firstMasterFrame >= 0 ? firstMasterFrame + i : -1;
+
+            for (int i = 0; i < remainingFrames; i++)
+                masterFrameRing[i] = firstMasterFrame >= 0 ? firstMasterFrame + firstFrames + i : -1;
+
             writeFrame = (writeFrame + incomingFrames) % capacityFrames;
             queuedFrames += incomingFrames;
             windowInputFrames += incomingFrames;
@@ -385,6 +408,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 float sample = (float)(Math.Sin(2.0 * Math.PI * frequency * f / sampleRate) * amplitude);
                 int target = writeFrame * channels;
                 for (int c = 0; c < channels; c++) ring[target + c] = sample;
+                masterFrameRing[writeFrame] = -1;
                 writeFrame = (writeFrame + 1) % capacityFrames;
                 queuedFrames++;
             }
@@ -410,6 +434,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
         long starvedThisRead = 0;
         long sourceFramesConsumedThisRead = 0;
+        long lastMasterFrameConsumedThisRead = -1;
         Interlocked.Add(ref totalOutputFramesRequested, framesRequested);
         lock (gate)
         {
@@ -480,6 +505,14 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 if (consume > 0)
                 {
                     int actuallyConsumed = Math.Min(consume, queuedFrames);
+                    if (actuallyConsumed > 0)
+                    {
+                        int lastConsumedRingIndex = (readFrame + actuallyConsumed - 1) % capacityFrames;
+                        long consumedMasterFrame = masterFrameRing[lastConsumedRingIndex];
+                        if (consumedMasterFrame >= 0)
+                            lastMasterFrameConsumedThisRead = consumedMasterFrame;
+                    }
+
                     DropFrames(actuallyConsumed);
                     sourceFramesConsumedThisRead += actuallyConsumed;
                     if (queuedFrames == 0)
@@ -494,6 +527,11 @@ internal sealed class FloatQueueProvider : IWaveProvider
             // Publish callback counters once per WASAPI read, not once per audio frame.
             if (sourceFramesConsumedThisRead > 0)
                 Interlocked.Add(ref totalSourceFramesConsumed, sourceFramesConsumedThisRead);
+            if (lastMasterFrameConsumedThisRead >= 0)
+            {
+                Interlocked.Exchange(ref latestMasterFrameConsumed, lastMasterFrameConsumedThisRead);
+                Interlocked.Exchange(ref latestMasterFrameConsumedTimestampTicks, Stopwatch.GetTimestamp());
+            }
             if (starvedThisRead > 0)
                 Interlocked.Add(ref totalStarvedFrames, starvedThisRead);
         }
