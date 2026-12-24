@@ -36,3 +36,7 @@ dotnet build -c Release
 ## Continuous clock-drift correction — 0.6.3
 
 Each output now has an independent, low-pass-filtered PI controller. It measures the difference between the live software queue and that output's target, then continuously adjusts the source-frame consumption ratio. The integral term learns persistent clock-rate mismatch; anti-windup bounds the correction to ±0.4%. The output telemetry reports the applied clock trim in ppm. This is asynchronous rate matching, not a shared hardware clock or acoustic latency measurement. Keep manual Delay for fixed endpoint/Bluetooth latency.
+
+## License
+
+TwinSync is licensed under the MIT License. See [LICENSE](LICENSE) for the full license text.
