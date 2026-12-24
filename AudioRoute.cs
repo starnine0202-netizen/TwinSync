@@ -12,6 +12,7 @@ internal sealed class AudioRoute : IDisposable
 {
     private readonly FloatQueueProvider provider;
     private readonly WasapiOut output;
+    private readonly WaveFormat endpointWaveFormat;
     private readonly QueueAutoTuner autoQueueTuner = new();
     private readonly EndpointClockMonitor endpointClockMonitor;
     private long latestMasterFrameEnd = -1;
@@ -38,10 +39,10 @@ internal sealed class AudioRoute : IDisposable
 
         // Use the format reported by the initialized WASAPI endpoint.
         // GetPosition() is expressed in output-device bytes, not source-reader bytes.
-        var endpointFormat = output.OutputWaveFormat;
+        endpointWaveFormat = output.OutputWaveFormat ?? sourceFormat;
         endpointClockMonitor = new EndpointClockMonitor(
-            endpointFormat.SampleRate,
-            endpointFormat.BlockAlign,
+            endpointWaveFormat.SampleRate,
+            endpointWaveFormat.BlockAlign,
             Stopwatch.Frequency);
     }
 
@@ -68,8 +69,8 @@ internal sealed class AudioRoute : IDisposable
     public long CapturePacketsReceived => Interlocked.Read(ref capturePacketsReceived);
     public long LatestMasterFrameEnd => Interlocked.Read(ref latestMasterFrameEnd);
     public long LatestCaptureTimestampTicks => Interlocked.Read(ref latestCaptureTimestampTicks);
-    public int EndpointSampleRate => output.OutputWaveFormat.SampleRate;
-    public int EndpointBlockAlign => output.OutputWaveFormat.BlockAlign;
+    public int EndpointSampleRate => endpointWaveFormat.SampleRate;
+    public int EndpointBlockAlign => endpointWaveFormat.BlockAlign;
 
     /// <summary>
     /// Samples WASAPI's endpoint position for diagnostics only. It does not change
