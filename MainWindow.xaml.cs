@@ -43,6 +43,9 @@ public partial class MainWindow : Window
             RecordPendingLearningAdjustments();
         };
         LearningCheck.IsChecked = learner.Enabled;
+        QueueCriterionCheck.IsChecked = learner.QueueCriterionEnabled;
+        QueueInfluenceSlider.Value = learner.QueueInfluencePercent;
+        UpdateQueueCriterionLabel();
         RefreshDevices();
         UpdateLearningStatus();
     }
@@ -75,6 +78,31 @@ public partial class MainWindow : Window
         learner.Enabled = LearningCheck.IsChecked == true;
         learner.Save();
         UpdateLearningStatus();
+    }
+
+    private void QueueCriterion_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        learner.QueueCriterionEnabled = QueueCriterionCheck.IsChecked == true;
+        learner.Save();
+        UpdateQueueCriterionLabel();
+    }
+
+    private void QueueInfluence_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        learner.QueueInfluencePercent = (int)QueueInfluenceSlider.Value;
+        learner.Save();
+        UpdateQueueCriterionLabel();
+    }
+
+    private void UpdateQueueCriterionLabel()
+    {
+        if (!IsInitialized) return;
+        QueueInfluenceText.Text = $"{(int)QueueInfluenceSlider.Value}% influence";
+        QueueCriterionDescription.Text = learner.QueueCriterionEnabled
+            ? $"Queue health is included in learned-setting selection. Influence: {learner.QueueInfluencePercent}%."
+            : "Queue is still measured and saved, but it does not affect learned-setting ranking.";
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
