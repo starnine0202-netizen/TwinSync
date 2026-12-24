@@ -1,0 +1,182 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+
+namespace TwinSync;
+
+public partial class MainWindow
+{
+    private readonly DispatcherTimer diagnosticsTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private StreamWriter? diagnosticsWriter;
+    private string? diagnosticsPath;
+    private bool diagnosticsSessionOpen;
+
+    protected override void OnInitialized(EventArgs e)
+    {
+        base.OnInitialized(e);
+
+        var scroll = Content as ScrollViewer;
+        var root = scroll?.Content as Grid;
+        var controls = root?.Children.OfType<StackPanel>()
+            .FirstOrDefault(panel => Grid.GetRow(panel) == 4);
+        if (controls != null)
+        {
+            var button = new Button
+            {
+                Content = "Open diagnostics logs",
+                ToolTip = "Open the folder containing automatically saved TwinSync diagnostic sessions."
+            };
+            button.Click += (_, _) => OpenDiagnosticsFolder();
+            controls.Children.Add(button);
+        }
+
+        diagnosticsTimer.Tick += (_, _) => WriteDiagnosticsSample();
+        diagnosticsTimer.Start();
+        Closed += (_, _) => CloseDiagnosticsLog("application_closed");
+    }
+
+    private string DiagnosticsDirectory =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "TwinSync", "Logs");
+
+    private void OpenDiagnosticsFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(DiagnosticsDirectory);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = DiagnosticsDirectory,
+                UseShellExecute = true
+            });
+            StatusText.Text = "Diagnostics folder opened: " + DiagnosticsDirectory;
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Could not open diagnostics folder: " + ex.Message;
+        }
+    }
+
+    private void WriteDiagnosticsSample()
+    {
+        try
+        {
+            bool active = sessionClock != null && routes.Count > 0;
+            if (active && diagnosticsWriter == null)
+                OpenDiagnosticsLog();
+            if (!active && diagnosticsWriter != null)
+                CloseDiagnosticsLog("routing_stopped");
+            if (diagnosticsWriter == null) return;
+
+            var source = SourceBox.SelectedItem as NAudio.CoreAudioApi.MMDevice;
+            var wave = capture?.WaveFormat;
+            var outputs = routes.Select(pair =>
+            {
+                var route = pair.Value;
+                var vm = outputDevices.FirstOrDefault(item => item.DeviceId == pair.Key);
+                return new
+                {
+                    deviceId = pair.Key,
+                    deviceName = route.DeviceName,
+                    queueMs = route.QueuedMilliseconds,
+                    targetQueueMs = route.TargetQueueMilliseconds,
+                    delayMs = route.DelayMs,
+                    effectiveBufferMs = route.EffectiveBufferMs,
+                    manualBufferMs = vm?.BufferMs,
+                    driftCorrectionEnabled = route.DriftCorrection,
+                    trimPpm = route.DriftCorrectionPpm,
+                    autoQueueEnabled = route.AutoQueueEnabled,
+                    underrunMs = route.UnderrunMilliseconds,
+                    volumePercent = route.VolumePercent,
+                    viewModelQueueMs = vm?.QueueMilliseconds,
+                    autoQueueStatus = vm?.AutoQueueStatusText,
+                    queueTelemetry = vm?.QueueTelemetryText
+                };
+            }).ToArray();
+
+            var record = new
+            {
+                type = "sample",
+                timestampUtc = DateTimeOffset.UtcNow,
+                elapsedMs = sessionClock?.ElapsedMilliseconds,
+                appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(),
+                os = Environment.OSVersion.VersionString,
+                processorCount = Environment.ProcessorCount,
+                captureSourceId = activeCaptureSourceId,
+                captureSourceName = activeCaptureSourceName,
+                captureGainPercent = Volatile.Read(ref captureGainPercent),
+                captureBufferMs = activeCaptureBufferMs,
+                sampleRate = wave?.SampleRate,
+                channels = wave?.Channels,
+                bitsPerSample = wave?.BitsPerSample,
+                captureEncoding = wave?.Encoding.ToString(),
+                sessionFaulted,
+                status = StatusText.Text,
+                health = HealthText.Text,
+                outputs
+            };
+            diagnosticsWriter.WriteLine(JsonSerializer.Serialize(record));
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                diagnosticsWriter?.WriteLine(JsonSerializer.Serialize(new
+                {
+                    type = "diagnostics_error",
+                    timestampUtc = DateTimeOffset.UtcNow,
+                    message = ex.ToString()
+                }));
+            }
+            catch { }
+        }
+    }
+
+    private void OpenDiagnosticsLog()
+    {
+        Directory.CreateDirectory(DiagnosticsDirectory);
+        diagnosticsPath = Path.Combine(DiagnosticsDirectory,
+            "TwinSync-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jsonl");
+        diagnosticsWriter = new StreamWriter(new FileStream(diagnosticsPath,
+            FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+        {
+            AutoFlush = true
+        };
+        diagnosticsSessionOpen = true;
+        diagnosticsWriter.WriteLine(JsonSerializer.Serialize(new
+        {
+            type = "session_start",
+            timestampUtc = DateTimeOffset.UtcNow,
+            appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(),
+            machine = Environment.MachineName,
+            os = Environment.OSVersion.VersionString,
+            processorCount = Environment.ProcessorCount,
+            captureSourceId = activeCaptureSourceId,
+            captureSourceName = activeCaptureSourceName,
+            captureBufferMs = activeCaptureBufferMs
+        }));
+    }
+
+    private void CloseDiagnosticsLog(string reason)
+    {
+        if (diagnosticsWriter == null) return;
+        try
+        {
+            diagnosticsWriter.WriteLine(JsonSerializer.Serialize(new
+            {
+                type = "session_end",
+                timestampUtc = DateTimeOffset.UtcNow,
+                reason,
+                path = diagnosticsPath
+            }));
+            diagnosticsWriter.Dispose();
+        }
+        catch { }
+        diagnosticsWriter = null;
+        diagnosticsSessionOpen = false;
+    }
+}
