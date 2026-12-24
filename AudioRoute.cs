@@ -82,19 +82,39 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
     public void Write(byte[] data, int offset, int count)
     {
-        int frames = count / format.BlockAlign;
+        int incomingFrames = count / format.BlockAlign;
+        if (incomingFrames <= 0) return;
+
+        // If a single packet exceeds capacity, retain only its newest frames.
+        if (incomingFrames > capacityFrames)
+        {
+            int skippedFrames = incomingFrames - capacityFrames;
+            offset += skippedFrames * format.BlockAlign;
+            incomingFrames = capacityFrames;
+        }
+
         lock (gate)
         {
-            for (int f = 0; f < frames; f++)
+            int overflow = Math.Max(0, queuedFrames + incomingFrames - capacityFrames);
+            if (overflow > 0) DropFrames(overflow);
+
+            int firstFrames = Math.Min(incomingFrames, capacityFrames - writeFrame);
+            int firstBytes = firstFrames * format.BlockAlign;
+            int firstFloatIndex = writeFrame * channels;
+
+            // The capture data and ring are both IEEE float; bulk copies avoid
+            // per-sample conversion and keep the capture callback short.
+            Buffer.BlockCopy(data, offset, ring, firstFloatIndex * sizeof(float), firstBytes);
+
+            int remainingFrames = incomingFrames - firstFrames;
+            if (remainingFrames > 0)
             {
-                if (queuedFrames >= capacityFrames) DropFrames(1);
-                int target = writeFrame * channels;
-                int source = offset + f * format.BlockAlign;
-                for (int c = 0; c < channels; c++)
-                    ring[target + c] = BitConverter.ToSingle(data, source + c * 4);
-                writeFrame = (writeFrame + 1) % capacityFrames;
-                queuedFrames++;
+                int remainingBytes = remainingFrames * format.BlockAlign;
+                Buffer.BlockCopy(data, offset + firstBytes, ring, 0, remainingBytes);
             }
+
+            writeFrame = (writeFrame + incomingFrames) % capacityFrames;
+            queuedFrames += incomingFrames;
         }
     }
 
