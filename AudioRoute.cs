@@ -46,6 +46,7 @@ internal sealed class AudioRoute : IDisposable
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
     public int UnderrunMilliseconds => provider.UnderrunMilliseconds;
     public int DriftCorrectionPpm => provider.DriftCorrectionPpm;
+    public int RequestSoftSync() => provider.RequestSoftSync();
 
     public void SetAudioEnhancement(int boostPercent, int bassDb, int lowMidDb, int midDb, int presenceDb, int trebleDb) =>
         provider.SetAudioEnhancement(boostPercent, bassDb, lowMidDb, midDb, presenceDb, trebleDb);
@@ -98,6 +99,10 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private const double DriftIntegralGain = 0.002;
     private const double MaxDriftCorrection = 0.004;
     private const double QueueErrorFilterTimeSeconds = 0.15;
+    private const double SoftSyncGain = 0.08;
+    private const double MaxSoftSyncCorrection = 0.0025;
+    private const double SoftSyncDeadbandSeconds = 0.010;
+    private const double SoftSyncWindowSeconds = 5.0;
     private readonly WaveFormat format;
     private readonly int channels;
     private readonly int sampleRate;
@@ -109,6 +114,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private double driftIntegralSeconds;
     private bool driftFilterInitialized;
     private int driftCorrectionPpm;
+    private double softSyncCorrection;
+    private double softSyncRemainingSeconds;
     private bool hasPrimed;
     private bool isPrimed;
     private long totalStarvedFrames;
@@ -165,6 +172,34 @@ internal sealed class FloatQueueProvider : IWaveProvider
     {
         lock (gate)
             ResetWindowMetricsUnsafe();
+    }
+
+    // Schedule a gentle queue re-centering pulse. This changes the read rate
+    // briefly; it never stops or reinitializes the WASAPI output stream.
+    public int RequestSoftSync()
+    {
+        lock (gate)
+        {
+            if (!DriftCorrection || !isPrimed || queuedFrames <= 0)
+                return 0;
+
+            int targetFrames = Math.Clamp(
+                (DelayMs + BufferMs) * sampleRate / 1000, 0, capacityFrames - 4);
+            double queueErrorSeconds = (double)(queuedFrames - targetFrames) / sampleRate;
+            if (Math.Abs(queueErrorSeconds) < SoftSyncDeadbandSeconds)
+            {
+                softSyncCorrection = 0;
+                softSyncRemainingSeconds = 0;
+                return 0;
+            }
+
+            softSyncCorrection = Math.Clamp(
+                queueErrorSeconds * SoftSyncGain,
+                -MaxSoftSyncCorrection,
+                MaxSoftSyncCorrection);
+            softSyncRemainingSeconds = SoftSyncWindowSeconds;
+            return (int)Math.Round(softSyncCorrection * 1_000_000.0);
+        }
     }
 
     private void ResetWindowMetricsUnsafe()
@@ -350,13 +385,6 @@ internal sealed class FloatQueueProvider : IWaveProvider
     // anti-windup keeps the correction bounded during startup/dropouts.
     private double GetDriftCorrectionRatioUnsafe(int targetFrames, int framesRequested)
     {
-        if (!DriftCorrection)
-        {
-            ResetDriftControllerUnsafe();
-            return 1.0;
-        }
-
-        // Do not train the clock servo on startup pre-roll or an empty queue.
         if (!isPrimed || queuedFrames <= 0)
         {
             Volatile.Write(ref driftCorrectionPpm, 0);
@@ -364,34 +392,55 @@ internal sealed class FloatQueueProvider : IWaveProvider
         }
 
         double elapsedSeconds = Math.Clamp((double)framesRequested / sampleRate, 0.001, 0.1);
-        double queueErrorSeconds = (double)(queuedFrames - targetFrames) / sampleRate;
+        double proportional = 0;
+        double integral = 0;
 
-        if (!driftFilterInitialized)
+        if (DriftCorrection)
         {
-            filteredQueueErrorSeconds = queueErrorSeconds;
-            driftFilterInitialized = true;
+            double queueErrorSeconds = (double)(queuedFrames - targetFrames) / sampleRate;
+
+            if (!driftFilterInitialized)
+            {
+                filteredQueueErrorSeconds = queueErrorSeconds;
+                driftFilterInitialized = true;
+            }
+            else
+            {
+                double alpha = 1.0 - Math.Exp(-elapsedSeconds / QueueErrorFilterTimeSeconds);
+                filteredQueueErrorSeconds += alpha * (queueErrorSeconds - filteredQueueErrorSeconds);
+            }
+
+            proportional = DriftProportionalGain * filteredQueueErrorSeconds;
+            double candidate = proportional + DriftIntegralGain * driftIntegralSeconds;
+            bool pushingFurtherIntoLimit =
+                (candidate >= MaxDriftCorrection && filteredQueueErrorSeconds > 0) ||
+                (candidate <= -MaxDriftCorrection && filteredQueueErrorSeconds < 0);
+
+            if (!pushingFurtherIntoLimit)
+            {
+                driftIntegralSeconds += filteredQueueErrorSeconds * elapsedSeconds;
+                double maxIntegral = MaxDriftCorrection / DriftIntegralGain;
+                driftIntegralSeconds = Math.Clamp(driftIntegralSeconds, -maxIntegral, maxIntegral);
+            }
+
+            integral = DriftIntegralGain * driftIntegralSeconds;
         }
         else
         {
-            double alpha = 1.0 - Math.Exp(-elapsedSeconds / QueueErrorFilterTimeSeconds);
-            filteredQueueErrorSeconds += alpha * (queueErrorSeconds - filteredQueueErrorSeconds);
+            ResetDriftControllerUnsafe();
         }
 
-        double proportional = DriftProportionalGain * filteredQueueErrorSeconds;
-        double candidate = proportional + DriftIntegralGain * driftIntegralSeconds;
-        bool pushingFurtherIntoLimit =
-            (candidate >= MaxDriftCorrection && filteredQueueErrorSeconds > 0) ||
-            (candidate <= -MaxDriftCorrection && filteredQueueErrorSeconds < 0);
-
-        if (!pushingFurtherIntoLimit)
+        double softSync = 0;
+        if (softSyncRemainingSeconds > 0)
         {
-            driftIntegralSeconds += filteredQueueErrorSeconds * elapsedSeconds;
-            double maxIntegral = MaxDriftCorrection / DriftIntegralGain;
-            driftIntegralSeconds = Math.Clamp(driftIntegralSeconds, -maxIntegral, maxIntegral);
+            softSync = softSyncCorrection;
+            softSyncRemainingSeconds = Math.Max(0, softSyncRemainingSeconds - elapsedSeconds);
+            if (softSyncRemainingSeconds <= 0)
+                softSyncCorrection = 0;
         }
 
         double correction = Math.Clamp(
-            proportional + DriftIntegralGain * driftIntegralSeconds,
+            proportional + integral + softSync,
             -MaxDriftCorrection,
             MaxDriftCorrection);
 
