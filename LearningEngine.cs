@@ -162,6 +162,7 @@ internal sealed class LearningEngine
 
     private sealed class LearningStore
     {
+        public LearningStore() { }
         public bool Enabled { get; set; } = true;
         public Dictionary<string, LearnedDevice> Devices { get; set; } = new();
         public List<LearningEvent> Events { get; set; } = new();
@@ -169,6 +170,7 @@ internal sealed class LearningEngine
 
     private sealed class LearnedDevice
     {
+        public LearnedDevice() { }
         public string DeviceName { get; set; } = "";
         public int Adjustments { get; set; }
         public int Sessions { get; set; }
@@ -178,6 +180,7 @@ internal sealed class LearningEngine
 
     private sealed class LearnedConfiguration
     {
+        public LearnedConfiguration() { }
         public int Volume { get; set; }
         public int DelayMs { get; set; }
         public int BufferMs { get; set; }
@@ -191,6 +194,7 @@ internal sealed class LearningEngine
 
     private sealed class LearningEvent
     {
+        public LearningEvent() { }
         public string Type { get; set; } = "";
         public string DeviceId { get; set; } = "";
         public string DeviceName { get; set; } = "";
