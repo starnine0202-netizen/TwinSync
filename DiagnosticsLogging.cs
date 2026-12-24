@@ -13,7 +13,6 @@ public partial class MainWindow
     private readonly DispatcherTimer diagnosticsTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private StreamWriter? diagnosticsWriter;
     private string? diagnosticsPath;
-    private bool diagnosticsSessionOpen;
 
     protected override void OnInitialized(EventArgs e)
     {
@@ -93,8 +92,21 @@ public partial class MainWindow
                     underrunMs = route.UnderrunMilliseconds,
                     volumePercent = route.VolumePercent,
                     viewModelQueueMs = vm?.QueueMilliseconds,
+                    queueAverageMs = vm?.Observation.AverageMs,
+                    queueMinimumMs = vm?.Observation.Count > 0 ? vm.Observation.MinMs : (int?)null,
+                    queuePeakMs = vm?.Observation.MaxMs,
+                    queueSampleCount = vm?.Observation.Count,
                     autoQueueStatus = vm?.AutoQueueStatusText,
-                    queueTelemetry = vm?.QueueTelemetryText
+                    queueTelemetry = vm?.QueueTelemetryText,
+                    eqDb = vm == null ? null : new
+                    {
+                        bass = vm.EqBassDb,
+                        lowMid = vm.EqLowMidDb,
+                        mid = vm.EqMidDb,
+                        presence = vm.EqPresenceDb,
+                        treble = vm.EqTrebleDb
+                    },
+                    volumeBoostPercent = vm?.VolumeBoostPercent
                 };
             }).ToArray();
 
@@ -146,7 +158,6 @@ public partial class MainWindow
         {
             AutoFlush = true
         };
-        diagnosticsSessionOpen = true;
         diagnosticsWriter.WriteLine(JsonSerializer.Serialize(new
         {
             type = "session_start",
@@ -177,6 +188,5 @@ public partial class MainWindow
         }
         catch { }
         diagnosticsWriter = null;
-        diagnosticsSessionOpen = false;
     }
 }
