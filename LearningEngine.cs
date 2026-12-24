@@ -59,7 +59,7 @@ internal sealed class LearningEngine
         });
     }
 
-    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable)
+    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable, int queueAverageMs, int queueMinMs, int queuePeakMs, int queueSamples)
     {
         if (!Enabled || seconds < 10) return;
 
@@ -88,6 +88,15 @@ internal sealed class LearningEngine
             candidate.StableSeconds += seconds;
         }
         candidate.LastUsedUtc = DateTime.UtcNow;
+        if (queueSamples > 0)
+        {
+            candidate.TotalQueueMilliseconds += (long)queueAverageMs * queueSamples;
+            candidate.QueueSamples += queueSamples;
+            candidate.PeakQueueMs = Math.Max(candidate.PeakQueueMs, queuePeakMs);
+            candidate.MinQueueMs = candidate.QueueSamples == queueSamples
+                ? queueMinMs
+                : Math.Min(candidate.MinQueueMs, queueMinMs);
+        }
 
         AddEvent(new LearningEvent
         {
@@ -99,7 +108,11 @@ internal sealed class LearningEngine
             Volume = settings.Volume,
             DelayMs = settings.DelayMs,
             BufferMs = settings.BufferMs,
-            DriftCorrection = settings.DriftCorrection
+            DriftCorrection = settings.DriftCorrection,
+            QueueAverageMs = queueAverageMs,
+            QueueMinMs = queueMinMs,
+            QueuePeakMs = queuePeakMs,
+            QueueSamples = queueSamples
         });
     }
 
@@ -109,7 +122,18 @@ internal sealed class LearningEngine
 
         var best = device.Configurations
             .Where(x => x.StableSessions >= 2 && x.StableSeconds >= 90)
-            .OrderByDescending(x => x.StableSeconds + x.StableSessions * 45)
+            .OrderByDescending(x =>
+            {
+                double averageQueue = x.QueueSamples > 0 ? (double)x.TotalQueueMilliseconds / x.QueueSamples : x.DelayMs + x.BufferMs;
+                double targetQueue = x.DelayMs + x.BufferMs;
+                double averageError = Math.Abs(averageQueue - targetQueue);
+                double queueSpread = x.PeakQueueMs - x.MinQueueMs;
+                double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
+                return x.StableSeconds + x.StableSessions * 45
+                    - averageError * 0.8
+                    - queueSpread * 0.15
+                    - peakExcess * 0.25;
+            })
             .FirstOrDefault();
 
         if (best == null) return null;
@@ -190,6 +214,10 @@ internal sealed class LearningEngine
         public double TotalSeconds { get; set; }
         public double StableSeconds { get; set; }
         public DateTime LastUsedUtc { get; set; }
+        public long TotalQueueMilliseconds { get; set; }
+        public int QueueSamples { get; set; }
+        public int MinQueueMs { get; set; }
+        public int PeakQueueMs { get; set; }
     }
 
     private sealed class LearningEvent
@@ -204,5 +232,9 @@ internal sealed class LearningEngine
         public int DelayMs { get; set; }
         public int BufferMs { get; set; }
         public bool DriftCorrection { get; set; }
+        public int QueueAverageMs { get; set; }
+        public int QueueMinMs { get; set; }
+        public int QueuePeakMs { get; set; }
+        public int QueueSamples { get; set; }
     }
 }
