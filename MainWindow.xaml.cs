@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private readonly LearningEngine learner = new();
     private Stopwatch? sessionClock;
     private bool sessionFaulted;
+    private bool pendingLearningAdjustment;
     private WasapiLoopbackCapture? capture;
     private AudioRoute? routeA, routeB;
     private bool loadingControls;
@@ -36,6 +37,7 @@ public partial class MainWindow : Window
         {
             profileSaveTimer.Stop();
             SaveProfiles();
+            pendingLearningAdjustment = false;
             RecordPendingLearningAdjustments();
         };
         LearningCheck.IsChecked = learner.Enabled;
@@ -169,6 +171,7 @@ public partial class MainWindow : Window
     {
         meterTimer.Stop();
         profileSaveTimer.Stop();
+        if (pendingLearningAdjustment) { pendingLearningAdjustment = false; RecordPendingLearningAdjustments(); }
         SaveProfiles();
         if (sessionClock != null)
         {
@@ -228,6 +231,7 @@ public partial class MainWindow : Window
             BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value),
             DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true
         };
+        pendingLearningAdjustment = true;
         profileSaveTimer.Stop();
         profileSaveTimer.Start();
     }
@@ -246,6 +250,17 @@ public partial class MainWindow : Window
         if (OutputBBox.SelectedItem is MMDevice b) learner.RecordAdjustment(b.ID, b.FriendlyName, GetProfile(false));
         learner.Save();
         UpdateLearningStatus();
+    }
+
+    private void ApplyLearned_Click(object sender, RoutedEventArgs e)
+    {
+        bool applied = false;
+        if (OutputABox.SelectedItem is MMDevice a && learner.GetRecommendation(a.ID) is OutputProfile pa)
+        { profiles[a.ID] = pa; ApplyProfileToControls(a, true); applied = true; }
+        if (OutputBBox.SelectedItem is MMDevice b && learner.GetRecommendation(b.ID) is OutputProfile pb)
+        { profiles[b.ID] = pb; ApplyProfileToControls(b, false); applied = true; }
+        SaveProfiles();
+        StatusText.Text = applied ? "Applied learned settings for devices with repeated stable sessions." : "Not enough stable history yet. Keep using TwinSync and adjust settings as needed.";
     }
 
     private void UpdateLearningStatus()
