@@ -268,6 +268,27 @@ public sealed class ExperimentalAudioEngineTests
     }
 
     [Fact]
+    public void MasterFrameSkewCalculator_RejectsStaleSnapshots()
+    {
+        var positions = new[]
+        {
+            new MasterFramePosition("output-a", 10_000, 1_000_000),
+            new MasterFramePosition("output-b", 10_048, 1_001_000)
+        };
+
+        var result = MasterFrameSkewCalculator.Compare(
+            positions,
+            sampleRate: 48_000,
+            timestampFrequency: 10_000_000,
+            comparisonTimestampTicks: 30_000_000,
+            maximumSampleAgeMilliseconds: 250);
+
+        Assert.False(result.IsComparable);
+        Assert.Equal("render snapshots are stale", result.Status);
+        Assert.True(result.SampleAgeMilliseconds > 250);
+    }
+
+    [Fact]
     public void ResamplingRatio_ChangesGraduallyAndStaysBounded()
     {
         var ratio = new SmoothResamplingRatio(maxRatioChangePerSecond: 0.001);
