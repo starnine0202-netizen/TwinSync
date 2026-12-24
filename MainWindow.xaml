@@ -55,7 +55,7 @@
       </Grid>
       <TextBlock Text="5-band EQ and boost apply per output. A soft peak limiter helps prevent digital clipping; strong boost can still sound compressed." Foreground="#91A5BD" FontSize="11" Margin="0,3,0,0"/>
       <DockPanel Margin="0,6,0,0"><CheckBox Content="Continuous clock-drift correction (PI)" IsChecked="{Binding DriftCorrection, Mode=TwoWay}" Foreground="#D8E2EE"/><TextBlock Text="{Binding QueueText}" Foreground="#A7E5CB" FontWeight="Bold" DockPanel.Dock="Right"/></DockPanel>
-      <DockPanel Margin="0,5,0,0"><CheckBox Content="Auto Queue stabilization" IsChecked="{Binding AutoQueueEnabled, Mode=TwoWay}" Foreground="#A7E5CB" FontWeight="SemiBold"/><TextBlock Text="{Binding AutoQueueStatusText}" Foreground="#7FC7FF" DockPanel.Dock="Right" VerticalAlignment="Center"/></DockPanel>
+      <DockPanel Margin="0,5,0,0"><CheckBox Content="Audio Gap Protection · Auto Queue" ToolTip="Automatically increases the effective queue buffer when audio underruns are detected, then slowly reduces it after stable playback. Your manual buffer remains the base value." IsChecked="{Binding AutoQueueEnabled, Mode=TwoWay}" Foreground="#A7E5CB" FontWeight="SemiBold"/><TextBlock Text="{Binding AutoQueueStatusText}" Foreground="#7FC7FF" DockPanel.Dock="Right" VerticalAlignment="Center"/></DockPanel>
       <TextBlock Text="{Binding QueueTelemetryText}" Foreground="#D0DCE9" FontSize="11" Margin="0,6,0,0"/>
       <TextBlock Text="Auto Queue adjusts runtime Buffer. Continuous PI correction compensates long-term output clock drift; Delay remains the manual offset for fixed device/Bluetooth latency." Foreground="#91A5BD" FontSize="11" Margin="0,2,0,0"/>
      </StackPanel>
