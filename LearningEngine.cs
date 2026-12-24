@@ -21,6 +21,18 @@ internal sealed class LearningEngine
         set => store.Enabled = value;
     }
 
+    public bool QueueCriterionEnabled
+    {
+        get => store.QueueCriterionEnabled;
+        set => store.QueueCriterionEnabled = value;
+    }
+
+    public int QueueInfluencePercent
+    {
+        get => store.QueueInfluencePercent;
+        set => store.QueueInfluencePercent = Math.Clamp(value, 0, 100);
+    }
+
     public int AdjustmentCount => store.Devices.Values.Sum(x => x.Adjustments);
     public int SessionCount => store.Devices.Values.Sum(x => x.Sessions);
     public int LearnedDeviceCount => store.Devices.Values.Count(x =>
@@ -124,15 +136,18 @@ internal sealed class LearningEngine
             .Where(x => x.StableSessions >= 2 && x.StableSeconds >= 90)
             .OrderByDescending(x =>
             {
-                double averageQueue = x.QueueSamples > 0 ? (double)x.TotalQueueMilliseconds / x.QueueSamples : x.DelayMs + x.BufferMs;
-                double targetQueue = x.DelayMs + x.BufferMs;
-                double averageError = Math.Abs(averageQueue - targetQueue);
-                double queueSpread = x.PeakQueueMs - x.MinQueueMs;
-                double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
-                return x.StableSeconds + x.StableSessions * 45
-                    - averageError * 0.8
-                    - queueSpread * 0.15
-                    - peakExcess * 0.25;
+                double queuePenalty = 0;
+                if (QueueCriterionEnabled && QueueInfluencePercent > 0 && x.QueueSamples > 0)
+                {
+                    double averageQueue = (double)x.TotalQueueMilliseconds / x.QueueSamples;
+                    double targetQueue = x.DelayMs + x.BufferMs;
+                    double averageError = Math.Abs(averageQueue - targetQueue);
+                    double queueSpread = Math.Max(0, x.PeakQueueMs - x.MinQueueMs);
+                    double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
+                    queuePenalty = averageError * 0.8 + queueSpread * 0.15 + peakExcess * 0.25;
+                    queuePenalty *= QueueInfluencePercent / 100.0;
+                }
+                return x.StableSeconds + x.StableSessions * 45 - queuePenalty;
             })
             .FirstOrDefault();
 
@@ -188,6 +203,8 @@ internal sealed class LearningEngine
     {
         public LearningStore() { }
         public bool Enabled { get; set; } = true;
+        public bool QueueCriterionEnabled { get; set; } = true;
+        public int QueueInfluencePercent { get; set; } = 70;
         public Dictionary<string, LearnedDevice> Devices { get; set; } = new();
         public List<LearningEvent> Events { get; set; } = new();
     }
