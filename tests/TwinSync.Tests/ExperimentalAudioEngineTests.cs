@@ -74,6 +74,53 @@ public sealed class ExperimentalAudioEngineTests
     }
 
     [Fact]
+    public void EndpointClockMonitor_UsesEndpointFramesAndMonotonicTime()
+    {
+        const int sampleRate = 48_000;
+        const int blockAlign = 8;
+        const long frequency = 10_000_000;
+        var monitor = new EndpointClockMonitor(sampleRate, blockAlign, frequency, minimumWindowSeconds: 1.0);
+
+        var baseline = monitor.Observe(0, 1);
+        Assert.False(baseline.IsValid);
+        Assert.Equal("establishing endpoint clock baseline", baseline.Status);
+
+        var measured = monitor.Observe(48_048L * blockAlign, frequency + 1);
+        Assert.True(measured.IsValid);
+        Assert.Equal(48_048, measured.PositionFrames);
+        Assert.Equal(1_000, measured.Drift.DriftPpm, 6);
+        Assert.Equal("endpoint clock measured", measured.Status);
+    }
+
+    [Fact]
+    public void EndpointClockMonitor_ResetsWhenEndpointPositionMovesBackwards()
+    {
+        const int blockAlign = 4;
+        const long frequency = 10_000_000;
+        var monitor = new EndpointClockMonitor(48_000, blockAlign, frequency);
+
+        monitor.Observe(48_000L * blockAlign, 1);
+        var reset = monitor.Observe(0, frequency + 1);
+
+        Assert.False(reset.IsValid);
+        Assert.Equal("endpoint position or timestamp reset", reset.Status);
+
+        var baseline = monitor.Observe(0, frequency * 2 + 1);
+        Assert.False(baseline.IsValid);
+        Assert.Equal("establishing endpoint clock baseline", baseline.Status);
+    }
+
+    [Fact]
+    public void EndpointClockMonitor_RejectsInvalidPosition()
+    {
+        var monitor = new EndpointClockMonitor(48_000, 8, 10_000_000);
+        var result = monitor.Observe(-1, 1);
+
+        Assert.False(result.IsValid);
+        Assert.Equal("invalid endpoint clock sample", result.Status);
+    }
+
+    [Fact]
     public void ResamplingRatio_ChangesGraduallyAndStaysBounded()
     {
         var ratio = new SmoothResamplingRatio(maxRatioChangePerSecond: 0.001);
