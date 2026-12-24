@@ -23,6 +23,8 @@ public partial class MainWindow : Window
     private Stopwatch? sessionClock;
     private bool sessionFaulted;
     private bool pendingLearningAdjustment;
+    private readonly QueueObservation queueA = new();
+    private readonly QueueObservation queueB = new();
     private WasapiLoopbackCapture? capture;
     private AudioRoute? routeA, routeB;
     private bool loadingControls;
@@ -137,6 +139,8 @@ public partial class MainWindow : Window
             routeA.Start();
             routeB.Start();
             capture.StartRecording();
+            queueA.Reset();
+            queueB.Reset();
             sessionClock = Stopwatch.StartNew();
             sessionFaulted = false;
             StartButton.IsEnabled = false;
@@ -176,8 +180,20 @@ public partial class MainWindow : Window
         if (sessionClock != null)
         {
             double seconds = sessionClock.Elapsed.TotalSeconds;
-            if (routeA != null) learner.RecordSession(routeA.DeviceId, routeA.DeviceName, GetProfile(true), seconds, !sessionFaulted);
-            if (routeB != null) learner.RecordSession(routeB.DeviceId, routeB.DeviceName, GetProfile(false), seconds, !sessionFaulted);
+            if (routeA != null)
+            {
+                var stats = queueA;
+                learner.RecordSession(routeA.DeviceId, routeA.DeviceName, GetProfile(true), seconds,
+                    IsQueueSessionStable(GetProfile(true), stats) && !sessionFaulted,
+                    stats.AverageMs, stats.MinMs, stats.MaxMs, stats.Count);
+            }
+            if (routeB != null)
+            {
+                var stats = queueB;
+                learner.RecordSession(routeB.DeviceId, routeB.DeviceName, GetProfile(false), seconds,
+                    IsQueueSessionStable(GetProfile(false), stats) && !sessionFaulted,
+                    stats.AverageMs, stats.MinMs, stats.MaxMs, stats.Count);
+            }
             learner.Save();
             sessionClock.Stop();
             sessionClock = null;
@@ -283,8 +299,32 @@ public partial class MainWindow : Window
 
     private void UpdateQueueStatus()
     {
-        QueueAText.Text = routeA == null ? "Queue: --" : "Queue: " + routeA.QueuedMilliseconds + " ms";
-        QueueBText.Text = routeB == null ? "Queue: --" : "Queue: " + routeB.QueuedMilliseconds + " ms";
+        if (routeA != null)
+        {
+            int queueMs = routeA.QueuedMilliseconds;
+            queueA.Add(queueMs);
+            QueueAText.Text = "Queue: " + queueMs + " ms";
+        }
+        else QueueAText.Text = "Queue: --";
+
+        if (routeB != null)
+        {
+            int queueMs = routeB.QueuedMilliseconds;
+            queueB.Add(queueMs);
+            QueueBText.Text = "Queue: " + queueMs + " ms";
+        }
+        else QueueBText.Text = "Queue: --";
+    }
+
+    private static bool IsQueueSessionStable(OutputProfile settings, QueueObservation queue)
+    {
+        if (queue.Count < 8) return false;
+        int target = settings.DelayMs + settings.BufferMs;
+        int tolerance = Math.Max(60, settings.BufferMs * 3 / 4);
+        int allowedPeak = target + Math.Max(300, settings.BufferMs * 2);
+        return Math.Abs(queue.AverageMs - target) <= tolerance &&
+               queue.MaxMs <= allowedPeak &&
+               queue.MaxMs - queue.MinMs <= Math.Max(450, settings.BufferMs * 3);
     }
 
     // XAML applies initial Slider values before all named controls are available.
@@ -317,6 +357,31 @@ public partial class MainWindow : Window
         SaveProfiles();
         learner.Save();
         base.OnClosed(e);
+    }
+}
+
+internal sealed class QueueObservation
+{
+    private long total;
+    public int Count { get; private set; }
+    public int MinMs { get; private set; } = int.MaxValue;
+    public int MaxMs { get; private set; }
+    public int AverageMs => Count == 0 ? 0 : (int)(total / Count);
+
+    public void Add(int milliseconds)
+    {
+        total += milliseconds;
+        Count++;
+        MinMs = Math.Min(MinMs, milliseconds);
+        MaxMs = Math.Max(MaxMs, milliseconds);
+    }
+
+    public void Reset()
+    {
+        total = 0;
+        Count = 0;
+        MinMs = int.MaxValue;
+        MaxMs = 0;
     }
 }
 
