@@ -434,7 +434,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
         long starvedThisRead = 0;
         long sourceFramesConsumedThisRead = 0;
-        long lastMasterFrameConsumedThisRead = -1;
+        long lastMasterFrameConsumedThisRead = long.MinValue;
         Interlocked.Add(ref totalOutputFramesRequested, framesRequested);
         lock (gate)
         {
@@ -508,9 +508,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
                     if (actuallyConsumed > 0)
                     {
                         int lastConsumedRingIndex = (readFrame + actuallyConsumed - 1) % capacityFrames;
-                        long consumedMasterFrame = masterFrameRing[lastConsumedRingIndex];
-                        if (consumedMasterFrame >= 0)
-                            lastMasterFrameConsumedThisRead = consumedMasterFrame;
+                        lastMasterFrameConsumedThisRead = masterFrameRing[lastConsumedRingIndex];
                     }
 
                     DropFrames(actuallyConsumed);
@@ -527,7 +525,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
             // Publish callback counters once per WASAPI read, not once per audio frame.
             if (sourceFramesConsumedThisRead > 0)
                 Interlocked.Add(ref totalSourceFramesConsumed, sourceFramesConsumedThisRead);
-            if (lastMasterFrameConsumedThisRead >= 0)
+            if (lastMasterFrameConsumedThisRead != long.MinValue)
             {
                 Interlocked.Exchange(ref latestMasterFrameConsumed, lastMasterFrameConsumedThisRead);
                 Interlocked.Exchange(ref latestMasterFrameConsumedTimestampTicks, Stopwatch.GetTimestamp());
