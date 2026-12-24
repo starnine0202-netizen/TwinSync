@@ -64,8 +64,10 @@ internal sealed class AudioRoute : IDisposable
     public string UpdateAutoQueue()
     {
         if (!autoQueueEnabled) return "manual control";
+        int observedQueueMs = provider.QueuedMilliseconds;
         var metrics = provider.TakeWindowMetrics();
-        var update = autoQueueTuner.Observe(metrics, provider.BufferMs, provider.SampleRate);
+        var update = autoQueueTuner.Observe(
+            metrics, observedQueueMs, provider.BufferMs, DelayMs, provider.SampleRate);
         if (update.Changed)
             provider.BufferMs = update.BufferMs;
         return update.Status;
@@ -219,7 +221,9 @@ internal sealed class FloatQueueProvider : IWaveProvider
             {
                 if (queuedFrames <= targetFrames || queuedFrames == 0)
                 {
-                    if (hasPrimed) windowStarvedFrames++;
+                    // Frames held at the configured queue reserve are intentional
+                    // latency, not an underrun. Count only a genuinely empty queue.
+                    if (hasPrimed && queuedFrames == 0) windowStarvedFrames++;
                     continue;
                 }
                 hasPrimed = true;
