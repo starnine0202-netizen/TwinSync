@@ -15,4 +15,6 @@ jobs:
       - name: Restore
         run: dotnet restore
       - name: Build
-        run: dotnet build -c Release --no-restore
+        run: dotnet build TwinSync.csproj -c Release --no-restore
+      - name: Test experimental audio primitives
+        run: dotnet test tests/TwinSync.Tests/TwinSync.Tests.csproj -c Release
