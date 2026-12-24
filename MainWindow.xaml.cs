@@ -1,7 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -10,47 +15,81 @@ namespace TwinSync;
 public partial class MainWindow : Window
 {
     private readonly MMDeviceEnumerator enumerator = new();
-    private List<MMDevice> renderDevices = new();
+    private readonly List<MMDevice> devices = new();
+    private readonly Dictionary<string, OutputProfile> profiles = new();
+    private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private WasapiLoopbackCapture? capture;
-    private OutputRoute? routeA;
-    private OutputRoute? routeB;
-    private bool running;
+    private AudioRoute? routeA, routeB;
+    private bool loadingControls;
+    private string ProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TwinSync", "profiles.json");
 
     public MainWindow()
     {
         InitializeComponent();
-        DelayASlider.ValueChanged += (_, _) => DelayAText.Text = $"{DelayASlider.Value:0} ms";
-        DelayBSlider.ValueChanged += (_, _) => DelayBText.Text = $"{DelayBSlider.Value:0} ms";
+        LoadProfiles();
+        meterTimer.Tick += (_, _) => UpdateQueueStatus();
         RefreshDevices();
+    }
+
+    private void LoadProfiles()
+    {
+        try
+        {
+            if (File.Exists(ProfilePath))
+            {
+                var loaded = JsonSerializer.Deserialize<Dictionary<string, OutputProfile>>(File.ReadAllText(ProfilePath));
+                if (loaded != null) foreach (var pair in loaded) profiles[pair.Key] = pair.Value;
+            }
+        }
+        catch { profiles.Clear(); }
+    }
+
+    private void SaveProfiles()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath)!);
+            File.WriteAllText(ProfilePath, JsonSerializer.Serialize(profiles, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex) { StatusText.Text = "Profile save failed: " + ex.Message; }
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
 
     private void RefreshDevices()
     {
-        if (running) StopRouting();
-        foreach (var d in renderDevices) d.Dispose();
-        renderDevices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).ToList();
-        SourceBox.ItemsSource = renderDevices;
-        OutputABox.ItemsSource = renderDevices;
-        OutputBBox.ItemsSource = renderDevices;
+        StopRouting();
+        foreach (var d in devices) d.Dispose();
+        devices.Clear();
+        devices.AddRange(enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active));
+        SourceBox.ItemsSource = devices;
+        OutputABox.ItemsSource = devices;
+        OutputBBox.ItemsSource = devices;
         SourceBox.DisplayMemberPath = "FriendlyName";
         OutputABox.DisplayMemberPath = "FriendlyName";
         OutputBBox.DisplayMemberPath = "FriendlyName";
+        if (devices.Count == 0) { StatusText.Text = "No active playback endpoints. Connect a device and refresh."; return; }
 
-        if (renderDevices.Count == 0)
+        MMDevice? defaultDevice = null;
+        try
         {
-            StatusText.Text = "No active playback devices found. Connect your headphones and refresh.";
-            return;
+            string id = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia).ID;
+            defaultDevice = devices.FirstOrDefault(d => d.ID == id);
         }
+        catch { }
+        SourceBox.SelectedItem = defaultDevice ?? devices[0];
+        var choices = devices.Where(d => d.ID != ((MMDevice)SourceBox.SelectedItem).ID).ToList();
+        OutputABox.SelectedItem = choices.ElementAtOrDefault(0);
+        OutputBBox.SelectedItem = choices.ElementAtOrDefault(1);
+        StatusText.Text = "Found " + devices.Count + " active playback endpoint(s).";
+        ApplyProfileToControls(OutputABox.SelectedItem as MMDevice, true);
+        ApplyProfileToControls(OutputBBox.SelectedItem as MMDevice, false);
+    }
 
-        var defaultId = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia).ID;
-        var defaultDevice = renderDevices.FirstOrDefault(d => d.ID == defaultId);
-        SourceBox.SelectedItem = defaultDevice ?? renderDevices[0];
-        var remaining = renderDevices.Where(d => d.ID != ((MMDevice)SourceBox.SelectedItem).ID).ToList();
-        OutputABox.SelectedItem = remaining.ElementAtOrDefault(0);
-        OutputBBox.SelectedItem = remaining.ElementAtOrDefault(1);
-        StatusText.Text = $"Found {renderDevices.Count} active playback device(s). Select three distinct devices.";
+    private void Bluetooth_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
+        catch (Exception ex) { StatusText.Text = "Could not open Bluetooth settings: " + ex.Message; }
     }
 
     private void Start_Click(object sender, RoutedEventArgs e)
@@ -58,95 +97,156 @@ public partial class MainWindow : Window
         try
         {
             if (SourceBox.SelectedItem is not MMDevice source || OutputABox.SelectedItem is not MMDevice a || OutputBBox.SelectedItem is not MMDevice b)
-                throw new InvalidOperationException("Select one capture source and two output devices.");
-            if (source.ID == a.ID || source.ID == b.ID)
-                throw new InvalidOperationException("Capture source must be different from both output devices.");
-            if (a.ID == b.ID)
-                throw new InvalidOperationException("Output A and Output B must be different devices.");
+                throw new InvalidOperationException("Select a source and two outputs.");
+            if (source.ID == a.ID || source.ID == b.ID) throw new InvalidOperationException("Capture source must differ from both outputs.");
+            if (a.ID == b.ID) throw new InvalidOperationException("Output A and Output B must be different.");
 
-            StartRouting(source, a, b);
-            running = true;
+            capture = new WasapiLoopbackCapture(source);
+            if (capture.WaveFormat.Encoding != WaveFormatEncoding.IeeeFloat || capture.WaveFormat.BitsPerSample != 32)
+                throw new NotSupportedException("The selected loopback endpoint did not provide 32-bit float audio.");
+
+            routeA = new AudioRoute(a, capture.WaveFormat);
+            routeB = new AudioRoute(b, capture.WaveFormat);
+            ApplyControlsToRoute(true);
+            ApplyControlsToRoute(false);
+            routeA.Faulted += Route_Faulted;
+            routeB.Faulted += Route_Faulted;
+            capture.DataAvailable += Capture_DataAvailable;
+            capture.RecordingStopped += Capture_RecordingStopped;
+            routeA.Start();
+            routeB.Start();
+            capture.StartRecording();
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
-            RefreshButton.IsEnabled = false;
-            StatusText.Text = $"Routing started.\nSource: {source.FriendlyName}\nA: {a.FriendlyName}\nB: {b.FriendlyName}";
+            meterTimer.Start();
+            StatusText.Text = "Routing active. Volume, delay and buffer changes apply live.";
+            HealthText.Text = "Both output streams started.";
         }
-        catch (Exception ex)
-        {
-            StopRouting();
-            StatusText.Text = "Could not start: " + ex.Message;
-        }
+        catch (Exception ex) { StopRouting(); StatusText.Text = "Could not start: " + ex.Message; }
     }
 
-    private void StartRouting(MMDevice source, MMDevice a, MMDevice b)
+    private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
     {
-        capture = new WasapiLoopbackCapture(source);
-        var format = capture.WaveFormat;
-        routeA = new OutputRoute(a, format, (int)DelayASlider.Value);
-        routeB = new OutputRoute(b, format, (int)DelayBSlider.Value);
-        capture.DataAvailable += (_, e) =>
-        {
-            if (e.BytesRecorded <= 0) return;
-            routeA?.Write(e.Buffer, e.BytesRecorded);
-            routeB?.Write(e.Buffer, e.BytesRecorded);
-        };
-        capture.RecordingStopped += (_, e) =>
-        {
-            if (e.Exception != null)
-                Dispatcher.Invoke(() => StatusText.Text = "Capture stopped: " + e.Exception.Message);
-        };
-        routeA.Start();
-        routeB.Start();
-        capture.StartRecording();
+        if (e.BytesRecorded <= 0) return;
+        routeA?.Write(e.Buffer, e.BytesRecorded);
+        routeB?.Write(e.Buffer, e.BytesRecorded);
+    }
+
+    private void Capture_RecordingStopped(object? sender, StoppedEventArgs e)
+    {
+        if (e.Exception != null) Dispatcher.BeginInvoke(() => StatusText.Text = "Capture stopped: " + e.Exception.Message);
+    }
+
+    private void Route_Faulted(string message)
+    {
+        Dispatcher.BeginInvoke(() => HealthText.Text = "Output fault: " + message + ". The other output is not deliberately stopped.");
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopRouting();
 
     private void StopRouting()
     {
-        try { capture?.StopRecording(); } catch { }
-        capture?.Dispose();
-        capture = null;
-        routeA?.Dispose(); routeA = null;
-        routeB?.Dispose(); routeB = null;
-        running = false;
-        if (IsInitialized)
+        meterTimer.Stop();
+        if (capture != null)
         {
-            StartButton.IsEnabled = true;
-            StopButton.IsEnabled = false;
-            RefreshButton.IsEnabled = true;
+            capture.DataAvailable -= Capture_DataAvailable;
+            capture.RecordingStopped -= Capture_RecordingStopped;
+            try { capture.StopRecording(); } catch { }
+            capture.Dispose();
+            capture = null;
         }
+        if (routeA != null) { routeA.Faulted -= Route_Faulted; routeA.Dispose(); routeA = null; }
+        if (routeB != null) { routeB.Faulted -= Route_Faulted; routeB.Dispose(); routeB = null; }
+        if (IsInitialized) { StartButton.IsEnabled = true; StopButton.IsEnabled = false; }
+    }
+
+    private void ApplyControlsToRoute(bool first)
+    {
+        var route = first ? routeA : routeB;
+        if (route == null) return;
+        route.VolumePercent = (int)(first ? VolumeASlider.Value : VolumeBSlider.Value);
+        route.DelayMs = (int)(first ? DelayASlider.Value : DelayBSlider.Value);
+        route.BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value);
+        route.DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true;
+    }
+
+    private void ApplyProfileToControls(MMDevice? device, bool first)
+    {
+        if (device == null) return;
+        profiles.TryGetValue(device.ID, out var p);
+        p ??= new OutputProfile();
+        loadingControls = true;
+        if (first) { VolumeASlider.Value = p.Volume; DelayASlider.Value = p.DelayMs; BufferASlider.Value = p.BufferMs; DriftACheck.IsChecked = p.DriftCorrection; }
+        else { VolumeBSlider.Value = p.Volume; DelayBSlider.Value = p.DelayMs; BufferBSlider.Value = p.BufferMs; DriftBCheck.IsChecked = p.DriftCorrection; }
+        loadingControls = false;
+        ApplyControlsToRoute(first);
+        UpdateLabels();
+    }
+
+    private void SaveProfile(bool first)
+    {
+        if (loadingControls) return;
+        var device = (first ? OutputABox.SelectedItem : OutputBBox.SelectedItem) as MMDevice;
+        if (device == null) return;
+        profiles[device.ID] = new OutputProfile
+        {
+            Volume = (int)(first ? VolumeASlider.Value : VolumeBSlider.Value),
+            DelayMs = (int)(first ? DelayASlider.Value : DelayBSlider.Value),
+            BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value),
+            DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true
+        };
+        SaveProfiles();
+    }
+
+    private void UpdateLabels()
+    {
+        VolumeAText.Text = ((int)VolumeASlider.Value) + "%";
+        VolumeBText.Text = ((int)VolumeBSlider.Value) + "%";
+        DelayAText.Text = ((int)DelayASlider.Value) + " ms";
+        DelayBText.Text = ((int)DelayBSlider.Value) + " ms";
+        BufferAText.Text = ((int)BufferASlider.Value) + " ms";
+        BufferBText.Text = ((int)BufferBSlider.Value) + " ms";
+    }
+
+    private void UpdateQueueStatus()
+    {
+        QueueAText.Text = routeA == null ? "Queue: --" : "Queue: " + routeA.QueuedMilliseconds + " ms";
+        QueueBText.Text = routeB == null ? "Queue: --" : "Queue: " + routeB.QueuedMilliseconds + " ms";
+    }
+
+    private void VolumeA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
+    private void VolumeB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
+    private void DelayA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
+    private void DelayB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
+    private void BufferA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
+    private void BufferB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
+    private void DriftA_Changed(object s, RoutedEventArgs e) { ApplyControlsToRoute(true); SaveProfile(true); }
+    private void DriftB_Changed(object s, RoutedEventArgs e) { ApplyControlsToRoute(false); SaveProfile(false); }
+    private void OutputA_SelectionChanged(object s, SelectionChangedEventArgs e) { if (IsInitialized) ApplyProfileToControls(OutputABox.SelectedItem as MMDevice, true); }
+    private void OutputB_SelectionChanged(object s, SelectionChangedEventArgs e) { if (IsInitialized) ApplyProfileToControls(OutputBBox.SelectedItem as MMDevice, false); }
+
+    private void Test_Click(object sender, RoutedEventArgs e)
+    {
+        if (routeA == null || routeB == null) { StatusText.Text = "Start routing first, then run the test tone."; return; }
+        routeA.PlayTestTone();
+        routeB.PlayTestTone();
+        StatusText.Text = "Queued a short 660 Hz test tone on both outputs.";
     }
 
     protected override void OnClosed(EventArgs e)
     {
         StopRouting();
-        foreach (var d in renderDevices) d.Dispose();
+        foreach (var d in devices) d.Dispose();
         enumerator.Dispose();
+        SaveProfiles();
         base.OnClosed(e);
     }
 }
 
-internal sealed class OutputRoute : IDisposable
+internal sealed class OutputProfile
 {
-    private readonly BufferedWaveProvider buffer;
-    private readonly WasapiOut output;
-
-    public OutputRoute(MMDevice device, WaveFormat sourceFormat, int delayMs)
-    {
-        buffer = new BufferedWaveProvider(sourceFormat)
-        {
-            BufferDuration = TimeSpan.FromSeconds(8),
-            DiscardOnBufferOverflow = true,
-            ReadFully = true
-        };
-        int silenceBytes = (int)(sourceFormat.AverageBytesPerSecond * Math.Max(0, delayMs) / 1000.0);
-        if (silenceBytes > 0) buffer.AddSamples(new byte[silenceBytes], 0, silenceBytes);
-        output = new WasapiOut(device, AudioClientShareMode.Shared, true, 80);
-        output.Init(buffer);
-    }
-
-    public void Start() => output.Play();
-    public void Write(byte[] data, int count) { try { buffer.AddSamples(data, 0, count); } catch { } }
-    public void Dispose() { try { output.Stop(); } catch { } output.Dispose(); }
+    public int Volume { get; set; } = 100;
+    public int DelayMs { get; set; } = 0;
+    public int BufferMs { get; set; } = 100;
+    public bool DriftCorrection { get; set; } = true;
 }
