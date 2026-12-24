@@ -304,6 +304,17 @@ public partial class MainWindow : Window
                queue.MaxMs - queue.MinMs <= Math.Max(450, settings.BufferMs * 3);
     }
 
+    private void Test_Click(object sender, RoutedEventArgs e)
+    {
+        if (routes.Count == 0)
+        {
+            StatusText.Text = "Start routing first, then run the test tone.";
+            return;
+        }
+        foreach (var route in routes.Values) route.PlayTestTone();
+        StatusText.Text = $"Queued a short test tone on {routes.Count} selected output(s).";
+    }
+
     private void ApplyLearned_Click(object sender, RoutedEventArgs e)
     {
         int applied = 0;
