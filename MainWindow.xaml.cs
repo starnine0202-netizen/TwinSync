@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private bool sessionFaulted;
     private bool applyingCaptureSettings;
     private bool pendingCaptureAdjustment;
+    private bool autoResyncEnabled = true;
     private int captureGainPercent = 100;
     private string? activeCaptureSourceId;
     private string activeCaptureSourceName = "";
@@ -373,10 +374,13 @@ public partial class MainWindow : Window
             ApplyLearnedCaptureButton.IsEnabled = false;
             UpdateCaptureSourceStatus();
             StartButton.IsEnabled = true;
-            StartButton.Content = "Pause Auto Sync";
+            StartButton.Content = "Stop Audio Routing";
+            AutoSyncToggleButton.IsEnabled = true;
+            UpdateAutoSyncToggleUi();
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
-            autoSyncTimer.Start();
+            if (autoResyncEnabled) autoSyncTimer.Start();
+            else autoSyncTimer.Stop();
             AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
             StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
             HealthText.Text = "One shared capture stream · independent per-device queues and settings.";
@@ -390,7 +394,7 @@ public partial class MainWindow : Window
 
     private void AutoSync_Tick(object? sender, EventArgs e)
     {
-        if (sessionClock == null || routes.Count == 0) return;
+        if (!autoResyncEnabled || sessionClock == null || routes.Count == 0) return;
 
         int eligible = 0;
         int adjusted = 0;
@@ -407,6 +411,27 @@ public partial class MainWindow : Window
             : adjusted > 0
                 ? $"Soft sync gently adjusting {adjusted}/{eligible} output queue(s) · no stream restart."
                 : $"Soft sync check complete · {eligible} output(s) are within the queue deadband or still priming.";
+    }
+
+    private void AutoSyncToggle_Click(object sender, RoutedEventArgs e)
+    {
+        // Toggle only periodic in-place correction. Audio capture, WASAPI render
+        // clients, Bluetooth connections, and output queues remain untouched.
+        autoResyncEnabled = !autoResyncEnabled;
+        if (sessionClock != null && routes.Count > 0)
+        {
+            if (autoResyncEnabled) autoSyncTimer.Start();
+            else autoSyncTimer.Stop();
+        }
+        UpdateAutoSyncToggleUi();
+    }
+
+    private void UpdateAutoSyncToggleUi()
+    {
+        AutoSyncToggleButton.Content = autoResyncEnabled ? "Auto Re-Sync: ON · 5 sec" : "Auto Re-Sync: OFF";
+        AutoSyncStatusText.Text = autoResyncEnabled
+            ? "Automatic in-place re-sync enabled · every 5 seconds · no audio stream restart."
+            : "Automatic re-sync paused · audio routing continues without interruption.";
     }
 
     private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
@@ -516,7 +541,9 @@ public partial class MainWindow : Window
             CaptureBufferSlider.IsEnabled = true;
             ApplyLearnedCaptureButton.IsEnabled = true;
             StartButton.IsEnabled = true;
-            StartButton.Content = "Start Auto Sync";
+            StartButton.Content = "Start Audio Routing";
+            AutoSyncToggleButton.IsEnabled = false;
+            UpdateAutoSyncToggleUi();
             AutoSyncStatusText.Text = "Automatic soft sync is OFF.";
             RefreshDevicesButton.IsEnabled = true;
             UpdateCaptureSourceStatus();
