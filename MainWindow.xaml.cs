@@ -38,6 +38,7 @@ public partial class MainWindow : Window
             SaveProfiles();
             RecordPendingLearningAdjustments();
         };
+        LearningCheck.IsChecked = learner.Enabled;
         RefreshDevices();
         UpdateLearningStatus();
     }
@@ -63,6 +64,13 @@ public partial class MainWindow : Window
             File.WriteAllText(ProfilePath, JsonSerializer.Serialize(profiles, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception ex) { StatusText.Text = "Profile save failed: " + ex.Message; }
+    }
+
+    private void Learning_Changed(object sender, RoutedEventArgs e)
+    {
+        learner.Enabled = LearningCheck.IsChecked == true;
+        learner.Save();
+        UpdateLearningStatus();
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
