@@ -214,14 +214,16 @@ public partial class MainWindow : Window
         QueueBText.Text = routeB == null ? "Queue: --" : "Queue: " + routeB.QueuedMilliseconds + " ms";
     }
 
-    private void VolumeA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
-    private void VolumeB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
-    private void DelayA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
-    private void DelayB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
-    private void BufferA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
-    private void BufferB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
-    private void DriftA_Changed(object s, RoutedEventArgs e) { ApplyControlsToRoute(true); SaveProfile(true); }
-    private void DriftB_Changed(object s, RoutedEventArgs e) { ApplyControlsToRoute(false); SaveProfile(false); }
+    // XAML applies initial Slider values before all named controls are available.
+    // Ignore those construction-time events; normal user changes are handled after the window loads.
+    private void VolumeA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
+    private void VolumeB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
+    private void DelayA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
+    private void DelayB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
+    private void BufferA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
+    private void BufferB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
+    private void DriftA_Changed(object s, RoutedEventArgs e) { if (!IsLoaded || loadingControls) return; ApplyControlsToRoute(true); SaveProfile(true); }
+    private void DriftB_Changed(object s, RoutedEventArgs e) { if (!IsLoaded || loadingControls) return; ApplyControlsToRoute(false); SaveProfile(false); }
     private void OutputA_SelectionChanged(object s, SelectionChangedEventArgs e) { if (IsInitialized) ApplyProfileToControls(OutputABox.SelectedItem as MMDevice, true); }
     private void OutputB_SelectionChanged(object s, SelectionChangedEventArgs e) { if (IsInitialized) ApplyProfileToControls(OutputBBox.SelectedItem as MMDevice, false); }
 
