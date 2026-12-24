@@ -5,7 +5,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -19,6 +21,7 @@ public partial class MainWindow : Window
     private readonly MMDeviceEnumerator enumerator = new();
     private readonly List<MMDevice> devices = new();
     private readonly Dictionary<string, OutputProfile> profiles = new();
+    private readonly Dictionary<string, CaptureSourceProfile> captureProfiles = new();
     private readonly Dictionary<string, AudioRoute> routes = new();
     private readonly HashSet<string> pendingLearningDevices = new();
     private readonly ObservableCollection<OutputDeviceViewModel> outputDevices = new();
@@ -28,15 +31,30 @@ public partial class MainWindow : Window
     private WasapiLoopbackCapture? capture;
     private Stopwatch? sessionClock;
     private bool sessionFaulted;
+    private bool applyingCaptureSettings;
+    private bool pendingCaptureAdjustment;
+    private int captureGainPercent = 100;
+    private string? activeCaptureSourceId;
+    private string activeCaptureSourceName = "";
+    private int activeCaptureBufferMs = 100;
     private string ProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TwinSync", "profiles.json");
+    private string CaptureProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TwinSync", "capture-sources.json");
 
     public MainWindow()
     {
         InitializeComponent();
         OutputDevicesList.ItemsSource = outputDevices;
         LoadProfiles();
+        LoadCaptureProfiles();
         meterTimer.Tick += (_, _) => UpdateQueueStatus();
-        profileSaveTimer.Tick += (_, _) => { profileSaveTimer.Stop(); SaveProfiles(); RecordPendingAdjustments(); };
+        profileSaveTimer.Tick += (_, _) =>
+        {
+            profileSaveTimer.Stop();
+            SaveProfiles();
+            SaveCaptureProfiles();
+            RecordPendingAdjustments();
+            RecordPendingCaptureAdjustment();
+        };
         LearningCheck.IsChecked = learner.Enabled;
         QueueCriterionCheck.IsChecked = learner.QueueCriterionEnabled;
         QueueInfluenceSlider.Value = learner.QueueInfluencePercent;
@@ -56,6 +74,105 @@ public partial class MainWindow : Window
             }
         }
         catch { profiles.Clear(); }
+    }
+
+
+    private void LoadCaptureProfiles()
+    {
+        try
+        {
+            if (!File.Exists(CaptureProfilePath)) return;
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, CaptureSourceProfile>>(File.ReadAllText(CaptureProfilePath));
+            if (loaded != null)
+                foreach (var pair in loaded) captureProfiles[pair.Key] = pair.Value;
+        }
+        catch { captureProfiles.Clear(); }
+    }
+
+    private void SaveCaptureProfiles()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CaptureProfilePath)!);
+            File.WriteAllText(CaptureProfilePath, JsonSerializer.Serialize(captureProfiles, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex) { StatusText.Text = "Capture profile save failed: " + ex.Message; }
+    }
+
+    private CaptureSourceProfile GetCaptureProfile(string deviceId)
+    {
+        if (!captureProfiles.TryGetValue(deviceId, out var profile))
+        {
+            profile = new CaptureSourceProfile();
+            captureProfiles[deviceId] = profile;
+        }
+        profile.GainPercent = Math.Clamp(profile.GainPercent, 0, 150);
+        profile.BufferMs = Math.Clamp(profile.BufferMs, 40, 250);
+        return profile;
+    }
+
+    private void ApplyCaptureProfileToControls()
+    {
+        if (SourceBox.SelectedItem is not MMDevice source)
+        {
+            CaptureSourceStatusText.Text = "Select a playback endpoint for loopback capture.";
+            return;
+        }
+
+        var profile = GetCaptureProfile(source.ID);
+        applyingCaptureSettings = true;
+        try
+        {
+            CaptureGainSlider.Value = profile.GainPercent;
+            CaptureBufferSlider.Value = profile.BufferMs;
+            Volatile.Write(ref captureGainPercent, profile.GainPercent);
+            CaptureGainValueText.Text = $"{profile.GainPercent}%";
+            CaptureBufferValueText.Text = $"{profile.BufferMs} ms";
+        }
+        finally
+        {
+            applyingCaptureSettings = false;
+        }
+        UpdateCaptureSourceStatus();
+    }
+
+    private void CaptureGain_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) =>
+        CaptureSettings_Changed();
+
+    private void CaptureBuffer_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) =>
+        CaptureSettings_Changed();
+
+    private void CaptureSettings_Changed()
+    {
+        if (!IsLoaded || applyingCaptureSettings || SourceBox.SelectedItem is not MMDevice source) return;
+
+        var profile = GetCaptureProfile(source.ID);
+        profile.GainPercent = (int)Math.Round(CaptureGainSlider.Value);
+        profile.BufferMs = (int)Math.Round(CaptureBufferSlider.Value);
+        Volatile.Write(ref captureGainPercent, profile.GainPercent);
+        CaptureGainValueText.Text = $"{profile.GainPercent}%";
+        CaptureBufferValueText.Text = $"{profile.BufferMs} ms";
+        pendingCaptureAdjustment = true;
+        UpdateCaptureSourceStatus();
+        ScheduleProfileSave();
+    }
+
+    private void UpdateCaptureSourceStatus()
+    {
+        if (SourceBox.SelectedItem is not MMDevice source)
+        {
+            CaptureSourceStatusText.Text = "No capture source selected.";
+            return;
+        }
+
+        int gain = (int)Math.Round(CaptureGainSlider.Value);
+        int buffer = (int)Math.Round(CaptureBufferSlider.Value);
+        CaptureSourceStatusText.Text = capture == null
+            ? $"READY · {source.FriendlyName} · requested engine buffer {buffer} ms"
+            : $"CAPTURING · {activeCaptureSourceName} · requested engine buffer {activeCaptureBufferMs} ms";
+        CaptureLearningText.Text = learner.Enabled
+            ? $"Capture source profile is saved locally · {learner.LearnedCaptureSourceCount} source(s) with stable learned settings · current gain {gain}%"
+            : "Capture-source learning is paused. Manual settings are still saved.";
     }
 
     private void SaveProfiles()
@@ -118,6 +235,7 @@ public partial class MainWindow : Window
                 vm.IsSelected = true;
         }
         UpdateCaptureSource();
+        ApplyCaptureProfileToControls();
         StatusText.Text = $"Found {devices.Count} active playback endpoints. Tick any devices to route audio.";
     }
 
@@ -154,6 +272,7 @@ public partial class MainWindow : Window
             vm.SetCaptureSource(sourceId);
             if (vm.IsSource && vm.IsSelected) vm.IsSelected = false;
         }
+        if (IsInitialized) ApplyCaptureProfileToControls();
     }
 
     private void Source_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -177,7 +296,12 @@ public partial class MainWindow : Window
             if (selected.Count == 0)
                 throw new InvalidOperationException("Tick at least one output. Capture source cannot also be an output.");
 
-            capture = new WasapiLoopbackCapture(source);
+            var sourceProfile = GetCaptureProfile(source.ID);
+            activeCaptureSourceId = source.ID;
+            activeCaptureSourceName = source.FriendlyName;
+            activeCaptureBufferMs = sourceProfile.BufferMs;
+            Volatile.Write(ref captureGainPercent, sourceProfile.GainPercent);
+            capture = new ConfigurableLoopbackCapture(source, sourceProfile.BufferMs);
             if (capture.WaveFormat.Encoding != WaveFormatEncoding.IeeeFloat || capture.WaveFormat.BitsPerSample != 32)
                 throw new NotSupportedException("The selected loopback endpoint did not provide 32-bit float audio.");
 
@@ -203,6 +327,9 @@ public partial class MainWindow : Window
             sessionFaulted = false;
             foreach (var vm in outputDevices) vm.SetRoutingState(true);
             SourceBox.IsEnabled = false;
+            CaptureBufferSlider.IsEnabled = false;
+            ApplyLearnedCaptureButton.IsEnabled = false;
+            UpdateCaptureSourceStatus();
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
             RefreshDevicesButton.IsEnabled = false;
@@ -220,7 +347,19 @@ public partial class MainWindow : Window
     private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
     {
         if (e.BytesRecorded <= 0) return;
-        foreach (var route in routes.Values) route.Write(e.Buffer, e.BytesRecorded);
+
+        // Apply capture gain once to the shared packet before fan-out.
+        int gainPercent = Volatile.Read(ref captureGainPercent);
+        if (gainPercent != 100)
+        {
+            float gain = gainPercent / 100f;
+            Span<float> samples = MemoryMarshal.Cast<byte, float>(e.Buffer.AsSpan(0, e.BytesRecorded));
+            for (int i = 0; i < samples.Length; i++)
+                samples[i] *= gain;
+        }
+
+        foreach (var route in routes.Values)
+            route.Write(e.Buffer, e.BytesRecorded);
     }
 
     private void Capture_RecordingStopped(object? sender, StoppedEventArgs e)
@@ -235,6 +374,7 @@ public partial class MainWindow : Window
         {
             sessionFaulted = true;
             HealthText.Text = "Output fault: " + message + ". Other outputs remain active.";
+            if (capture != null) CaptureSourceStatusText.Text = "CAPTURING · one or more output routes reported a fault.";
         }));
     }
 
@@ -245,20 +385,43 @@ public partial class MainWindow : Window
         meterTimer.Stop();
         profileSaveTimer.Stop();
         SaveProfiles();
+        SaveCaptureProfiles();
         RecordPendingAdjustments();
+        RecordPendingCaptureAdjustment();
         if (sessionClock != null)
         {
             double seconds = sessionClock.Elapsed.TotalSeconds;
+            var routeObservations = new List<QueueObservation>();
+            bool allRoutesStable = !sessionFaulted;
             foreach (var pair in routes)
             {
                 var vm = outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key);
                 if (vm == null) continue;
                 var q = vm.Observation;
+                routeObservations.Add(q);
                 var settings = vm.ToProfile();
+                bool routeStable = IsQueueSessionStable(settings, q);
+                allRoutesStable &= routeStable;
                 learner.RecordSession(pair.Key, vm.Name, settings, seconds,
-                    !sessionFaulted && IsQueueSessionStable(settings, q),
+                    !sessionFaulted && routeStable,
                     q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count);
             }
+
+            if (!string.IsNullOrWhiteSpace(activeCaptureSourceId) && routeObservations.Count > 0)
+            {
+                int queueAverage = (int)Math.Round(routeObservations.Average(q => q.AverageMs));
+                int queueMin = routeObservations.Where(q => q.Count > 0).Select(q => q.MinMs).DefaultIfEmpty(0).Min();
+                int queuePeak = routeObservations.Select(q => q.MaxMs).DefaultIfEmpty(0).Max();
+                int queueSamples = (int)Math.Round(routeObservations.Average(q => q.Count));
+                int targetQueue = routes.Values.Any()
+                    ? (int)Math.Round(routes.Values.Average(r => r.DelayMs + r.BufferMs))
+                    : 0;
+                learner.RecordCaptureSession(activeCaptureSourceId, activeCaptureSourceName,
+                    Volatile.Read(ref captureGainPercent), activeCaptureBufferMs, seconds,
+                    allRoutesStable && routeObservations.All(q => q.Count >= 8),
+                    targetQueue, queueAverage, queueMin, queuePeak, queueSamples);
+            }
+
             learner.Save();
             sessionClock.Stop();
             sessionClock = null;
@@ -280,13 +443,31 @@ public partial class MainWindow : Window
             outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key)?.SetRoutingState(false);
         }
         routes.Clear();
+        activeCaptureSourceId = null;
+        activeCaptureSourceName = "";
         if (IsInitialized)
         {
             SourceBox.IsEnabled = true;
+            CaptureBufferSlider.IsEnabled = true;
+            ApplyLearnedCaptureButton.IsEnabled = true;
             StartButton.IsEnabled = true;
             StopButton.IsEnabled = false;
             RefreshDevicesButton.IsEnabled = true;
+            UpdateCaptureSourceStatus();
         }
+    }
+
+    private void RecordPendingCaptureAdjustment()
+    {
+        if (!pendingCaptureAdjustment) return;
+        pendingCaptureAdjustment = false;
+        if (!learner.Enabled || SourceBox.SelectedItem is not MMDevice source) return;
+
+        var profile = GetCaptureProfile(source.ID);
+        learner.RecordCaptureAdjustment(source.ID, source.FriendlyName, profile.GainPercent, profile.BufferMs);
+        learner.Save();
+        UpdateCaptureSourceStatus();
+        UpdateLearningStatus();
     }
 
     private void RecordPendingAdjustments()
@@ -354,11 +535,38 @@ public partial class MainWindow : Window
             "Not enough repeated stable sessions yet. Manual settings remain unchanged.";
     }
 
+    private void ApplyLearnedCapture_Click(object sender, RoutedEventArgs e)
+    {
+        if (capture != null)
+        {
+            StatusText.Text = "Stop routing before applying a learned capture-buffer profile.";
+            return;
+        }
+        if (SourceBox.SelectedItem is not MMDevice source)
+        {
+            StatusText.Text = "Select a capture source first.";
+            return;
+        }
+        var recommendation = learner.GetCaptureRecommendation(source.ID);
+        if (recommendation == null)
+        {
+            StatusText.Text = "Not enough repeated stable sessions for this capture source yet. Manual settings are unchanged.";
+            return;
+        }
+
+        CaptureGainSlider.Value = recommendation.GainPercent;
+        CaptureBufferSlider.Value = recommendation.BufferMs;
+        CaptureSettings_Changed();
+        SaveCaptureProfiles();
+        StatusText.Text = $"Applied learned capture settings for {source.FriendlyName}. You can still adjust them manually.";
+    }
+
     private void Learning_Changed(object sender, RoutedEventArgs e)
     {
         learner.Enabled = LearningCheck.IsChecked == true;
         learner.Save();
         UpdateLearningStatus();
+        UpdateCaptureSourceStatus();
     }
 
     private void QueueCriterion_Changed(object sender, RoutedEventArgs e)
@@ -390,8 +598,9 @@ public partial class MainWindow : Window
     {
         if (!IsInitialized) return;
         LearningText.Text = learner.Enabled ?
-            $"Local learning ON · {learner.LearnedDeviceCount} device(s) with stable learned settings · {learner.AdjustmentCount} adjustments · {learner.SessionCount} sessions" :
+            $"Local learning ON · {learner.LearnedDeviceCount} output(s) and {learner.LearnedCaptureSourceCount} capture source(s) with stable learned settings · {learner.AdjustmentCount} output adjustments · {learner.SessionCount} output sessions" :
             "Local learning is paused.";
+        UpdateCaptureSourceStatus();
     }
 
     protected override void OnClosed(EventArgs e)

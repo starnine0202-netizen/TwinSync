@@ -37,6 +37,8 @@ internal sealed class LearningEngine
     public int SessionCount => store.Devices.Values.Sum(x => x.Sessions);
     public int LearnedDeviceCount => store.Devices.Values.Count(x =>
         x.Configurations.Any(c => c.StableSessions >= 2 && c.StableSeconds >= 90));
+    public int LearnedCaptureSourceCount => store.CaptureSources.Values.Count(x =>
+        x.Configurations.Any(c => c.StableSessions >= 2 && c.StableSeconds >= 90));
 
     public LearningEngine()
     {
@@ -128,6 +130,83 @@ internal sealed class LearningEngine
         });
     }
 
+
+    public void RecordCaptureAdjustment(string id, string name, int gainPercent, int bufferMs)
+    {
+        if (!Enabled) return;
+        var device = GetCaptureDevice(id, name);
+        device.Adjustments++;
+        device.LastSeenUtc = DateTime.UtcNow;
+        AddEvent(new LearningEvent
+        {
+            Type = "capture-settings-adjusted",
+            DeviceId = id,
+            DeviceName = name,
+            Utc = DateTime.UtcNow,
+            CaptureGainPercent = Math.Clamp(gainPercent, 0, 150),
+            CaptureBufferMs = Math.Clamp(bufferMs, 40, 250)
+        });
+    }
+
+    public void RecordCaptureSession(string id, string name, int gainPercent, int bufferMs,
+        double seconds, bool stable, int targetQueueMs, int queueAverageMs, int queueMinMs,
+        int queuePeakMs, int queueSamples)
+    {
+        if (!Enabled || seconds < 10) return;
+
+        var device = GetCaptureDevice(id, name);
+        device.Sessions++;
+        device.LastSeenUtc = DateTime.UtcNow;
+
+        var candidate = device.Configurations.FirstOrDefault(x =>
+            x.GainPercent == gainPercent && x.BufferMs == bufferMs);
+        if (candidate == null)
+        {
+            candidate = new CaptureLearnedConfiguration
+            {
+                GainPercent = Math.Clamp(gainPercent, 0, 150),
+                BufferMs = Math.Clamp(bufferMs, 40, 250)
+            };
+            device.Configurations.Add(candidate);
+        }
+
+        candidate.Sessions++;
+        candidate.TotalSeconds += seconds;
+        if (stable)
+        {
+            candidate.StableSessions++;
+            candidate.StableSeconds += seconds;
+        }
+        candidate.LastUsedUtc = DateTime.UtcNow;
+
+        if (queueSamples > 0)
+        {
+            candidate.TotalQueueMilliseconds += (long)queueAverageMs * queueSamples;
+            candidate.TotalTargetQueueMilliseconds += (long)targetQueueMs * queueSamples;
+            candidate.QueueSamples += queueSamples;
+            candidate.PeakQueueMs = Math.Max(candidate.PeakQueueMs, queuePeakMs);
+            candidate.MinQueueMs = candidate.QueueSamples == queueSamples
+                ? queueMinMs
+                : Math.Min(candidate.MinQueueMs, queueMinMs);
+        }
+
+        AddEvent(new LearningEvent
+        {
+            Type = stable ? "capture-stable-session" : "capture-session",
+            DeviceId = id,
+            DeviceName = name,
+            Utc = DateTime.UtcNow,
+            DurationSeconds = Math.Round(seconds),
+            CaptureGainPercent = gainPercent,
+            CaptureBufferMs = bufferMs,
+            TargetQueueMs = targetQueueMs,
+            QueueAverageMs = queueAverageMs,
+            QueueMinMs = queueMinMs,
+            QueuePeakMs = queuePeakMs,
+            QueueSamples = queueSamples
+        });
+    }
+
     public OutputProfile? GetRecommendation(string id)
     {
         if (!Enabled || !store.Devices.TryGetValue(id, out var device)) return null;
@@ -158,6 +237,37 @@ internal sealed class LearningEngine
             DelayMs = best.DelayMs,
             BufferMs = best.BufferMs,
             DriftCorrection = best.DriftCorrection
+        };
+    }
+
+
+    public CaptureSourceProfile? GetCaptureRecommendation(string id)
+    {
+        if (!Enabled || !store.CaptureSources.TryGetValue(id, out var device)) return null;
+
+        var best = device.Configurations
+            .Where(x => x.StableSessions >= 2 && x.StableSeconds >= 90)
+            .OrderByDescending(x =>
+            {
+                double queuePenalty = 0;
+                if (QueueCriterionEnabled && QueueInfluencePercent > 0 && x.QueueSamples > 0)
+                {
+                    double averageQueue = (double)x.TotalQueueMilliseconds / x.QueueSamples;
+                    double targetQueue = (double)x.TotalTargetQueueMilliseconds / x.QueueSamples;
+                    double averageError = Math.Abs(averageQueue - targetQueue);
+                    double queueSpread = Math.Max(0, x.PeakQueueMs - x.MinQueueMs);
+                    double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
+                    queuePenalty = (averageError * 0.8 + queueSpread * 0.15 + peakExcess * 0.25)
+                        * QueueInfluencePercent / 100.0;
+                }
+                return x.StableSeconds + x.StableSessions * 45 - queuePenalty;
+            })
+            .FirstOrDefault();
+
+        return best == null ? null : new CaptureSourceProfile
+        {
+            GainPercent = best.GainPercent,
+            BufferMs = best.BufferMs
         };
     }
 
@@ -193,6 +303,17 @@ internal sealed class LearningEngine
             store.Events.RemoveRange(0, store.Events.Count - MaxEvents);
     }
 
+    private CaptureLearnedDevice GetCaptureDevice(string id, string name)
+    {
+        if (!store.CaptureSources.TryGetValue(id, out var device))
+        {
+            device = new CaptureLearnedDevice();
+            store.CaptureSources[id] = device;
+        }
+        device.DeviceName = name;
+        return device;
+    }
+
     private static bool Matches(LearnedConfiguration c, OutputProfile p) =>
         c.Volume == p.Volume &&
         c.DelayMs == p.DelayMs &&
@@ -206,6 +327,7 @@ internal sealed class LearningEngine
         public bool QueueCriterionEnabled { get; set; } = true;
         public int QueueInfluencePercent { get; set; } = 70;
         public Dictionary<string, LearnedDevice> Devices { get; set; } = new();
+        public Dictionary<string, CaptureLearnedDevice> CaptureSources { get; set; } = new();
         public List<LearningEvent> Events { get; set; } = new();
     }
 
@@ -217,6 +339,33 @@ internal sealed class LearningEngine
         public int Sessions { get; set; }
         public DateTime LastSeenUtc { get; set; }
         public List<LearnedConfiguration> Configurations { get; set; } = new();
+    }
+
+    private sealed class CaptureLearnedDevice
+    {
+        public CaptureLearnedDevice() { }
+        public string DeviceName { get; set; } = "";
+        public int Adjustments { get; set; }
+        public int Sessions { get; set; }
+        public DateTime LastSeenUtc { get; set; }
+        public List<CaptureLearnedConfiguration> Configurations { get; set; } = new();
+    }
+
+    private sealed class CaptureLearnedConfiguration
+    {
+        public CaptureLearnedConfiguration() { }
+        public int GainPercent { get; set; } = 100;
+        public int BufferMs { get; set; } = 100;
+        public int Sessions { get; set; }
+        public int StableSessions { get; set; }
+        public double TotalSeconds { get; set; }
+        public double StableSeconds { get; set; }
+        public DateTime LastUsedUtc { get; set; }
+        public long TotalQueueMilliseconds { get; set; }
+        public long TotalTargetQueueMilliseconds { get; set; }
+        public int QueueSamples { get; set; }
+        public int MinQueueMs { get; set; }
+        public int PeakQueueMs { get; set; }
     }
 
     private sealed class LearnedConfiguration
@@ -253,5 +402,8 @@ internal sealed class LearningEngine
         public int QueueMinMs { get; set; }
         public int QueuePeakMs { get; set; }
         public int QueueSamples { get; set; }
+        public int CaptureGainPercent { get; set; } = 100;
+        public int CaptureBufferMs { get; set; } = 100;
+        public int TargetQueueMs { get; set; }
     }
 }

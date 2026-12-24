@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Threading;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
@@ -137,9 +138,13 @@ internal sealed class FloatQueueProvider : IWaveProvider
 
     public int Read(byte[] destination, int offset, int count)
     {
-        Array.Clear(destination, offset, count);
         int framesRequested = count / format.BlockAlign;
         float gain = VolumePercent / 100f;
+
+        // Use a float view of WASAPI's destination buffer instead of a
+        // BitConverter call for every channel/sample.
+        Span<float> outputSamples = MemoryMarshal.Cast<byte, float>(destination.AsSpan(offset, count));
+        outputSamples.Clear();
 
         lock (gate)
         {
@@ -157,14 +162,13 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 int nextFrame = queuedFrames > 1 ? (readFrame + 1) % capacityFrames : readFrame;
                 int firstIndex = readFrame * channels;
                 int secondIndex = nextFrame * channels;
-                int byteIndex = offset + f * format.BlockAlign;
+                int outputIndex = f * channels;
 
                 for (int c = 0; c < channels; c++)
                 {
                     float a = ring[firstIndex + c];
                     float b = ring[secondIndex + c];
-                    float sample = (float)(a + (b - a) * fractionalRead) * gain;
-                    BitConverter.TryWriteBytes(destination.AsSpan(byteIndex + c * 4, 4), sample);
+                    outputSamples[outputIndex + c] = (float)(a + (b - a) * fractionalRead) * gain;
                 }
 
                 fractionalRead += ratio;
