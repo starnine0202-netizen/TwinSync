@@ -67,10 +67,9 @@ internal sealed class AudioRoute : IDisposable
     public string UpdateAutoQueue()
     {
         if (!autoQueueEnabled) return "manual control";
-        int observedQueueMs = provider.QueuedMilliseconds;
         var metrics = provider.TakeWindowMetrics();
         var update = autoQueueTuner.Observe(
-            metrics, observedQueueMs, provider.BufferMs, DelayMs, provider.SampleRate);
+            metrics, provider.BufferMs, DelayMs, provider.SampleRate);
         if (update.Changed)
             provider.BufferMs = update.BufferMs;
         return update.Status;
@@ -101,6 +100,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private double fractionalRead;
     private bool hasPrimed;
     private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
+    private long windowQueueFramesTotal, windowQueueSamples;
+    private long windowQueueMinFrames = long.MaxValue, windowQueueMaxFrames;
     private int volumePercent = 100, delayMs, bufferMs = 100, driftCorrection = 1;
     private int boostPercent = 100, bassDb, lowMidDb, midDb, presenceDb, trebleDb;
     private readonly AudioEqualizer equalizer;
@@ -127,10 +128,12 @@ internal sealed class FloatQueueProvider : IWaveProvider
     {
         lock (gate)
         {
-            var result = new QueueWindowMetrics(windowInputFrames, windowRequestedFrames, windowStarvedFrames, hasPrimed);
-            windowInputFrames = 0;
-            windowRequestedFrames = 0;
-            windowStarvedFrames = 0;
+            var result = new QueueWindowMetrics(
+                windowInputFrames, windowRequestedFrames, windowStarvedFrames, hasPrimed,
+                windowQueueFramesTotal, windowQueueSamples,
+                windowQueueMinFrames == long.MaxValue ? 0 : windowQueueMinFrames,
+                windowQueueMaxFrames);
+            ResetWindowMetricsUnsafe();
             return result;
         }
     }
@@ -138,11 +141,18 @@ internal sealed class FloatQueueProvider : IWaveProvider
     public void ResetWindowMetrics()
     {
         lock (gate)
-        {
-            windowInputFrames = 0;
-            windowRequestedFrames = 0;
-            windowStarvedFrames = 0;
-        }
+            ResetWindowMetricsUnsafe();
+    }
+
+    private void ResetWindowMetricsUnsafe()
+    {
+        windowInputFrames = 0;
+        windowRequestedFrames = 0;
+        windowStarvedFrames = 0;
+        windowQueueFramesTotal = 0;
+        windowQueueSamples = 0;
+        windowQueueMinFrames = long.MaxValue;
+        windowQueueMaxFrames = 0;
     }
 
     public FloatQueueProvider(WaveFormat waveFormat, int capacitySeconds)
@@ -229,6 +239,14 @@ internal sealed class FloatQueueProvider : IWaveProvider
         lock (gate)
         {
             windowRequestedFrames += framesRequested;
+
+            // Sample the real queue once per WASAPI output callback, not just
+            // from the UI timer. This gives Auto Queue a much denser signal.
+            windowQueueFramesTotal += queuedFrames;
+            windowQueueSamples++;
+            windowQueueMinFrames = Math.Min(windowQueueMinFrames, queuedFrames);
+            windowQueueMaxFrames = Math.Max(windowQueueMaxFrames, queuedFrames);
+
             int targetFrames = Math.Clamp((DelayMs + BufferMs) * sampleRate / 1000, 0, capacityFrames - 4);
             double ratio = 1.0;
             if (DriftCorrection)

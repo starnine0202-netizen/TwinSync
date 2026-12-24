@@ -6,7 +6,11 @@ internal readonly record struct QueueWindowMetrics(
     long InputFrames,
     long RequestedFrames,
     long StarvedFrames,
-    bool HasPrimed);
+    bool HasPrimed,
+    long QueueFramesTotal,
+    long QueueSamples,
+    long QueueMinFrames,
+    long QueueMaxFrames);
 
 internal readonly record struct QueueAutoUpdate(
     bool Changed,
@@ -14,20 +18,23 @@ internal readonly record struct QueueAutoUpdate(
     string Status);
 
 /// <summary>
-/// Per-output queue controller. It minimizes the effective software queue
-/// in small steps while preserving the user's manual buffer base and delay.
+/// Per-output queue controller. Uses measurements collected on each WASAPI
+/// output callback and makes a decision every second.
 /// </summary>
 internal sealed class QueueAutoTuner
 {
-    private const int SamplesPerWindow = 8; // 8 x 250 ms = 2 seconds
-    private const int WarmupWindows = 2;
+    private const int SamplesPerWindow = 4; // 4 x 250 ms monitor ticks = 1 second
+    private const int WarmupWindows = 1;
+    private const int StableWindowsRequired = 2;
+
     private long inputFrames;
     private long requestedFrames;
     private long emptyFrames;
-    private long queueTotalMs;
-    private int queueMinMs = int.MaxValue;
-    private int queueMaxMs;
-    private int samples;
+    private long queueFramesTotal;
+    private long queueSamples;
+    private long queueMinFrames = long.MaxValue;
+    private long queueMaxFrames;
+    private int monitorSamples;
     private int warmupRemaining = WarmupWindows;
     private int healthyWindows;
     private int cooldownWindows;
@@ -38,10 +45,11 @@ internal sealed class QueueAutoTuner
         inputFrames = 0;
         requestedFrames = 0;
         emptyFrames = 0;
-        queueTotalMs = 0;
-        queueMinMs = int.MaxValue;
-        queueMaxMs = 0;
-        samples = 0;
+        queueFramesTotal = 0;
+        queueSamples = 0;
+        queueMinFrames = long.MaxValue;
+        queueMaxFrames = 0;
+        monitorSamples = 0;
         warmupRemaining = WarmupWindows;
         healthyWindows = 0;
         cooldownWindows = 0;
@@ -50,7 +58,6 @@ internal sealed class QueueAutoTuner
 
     public QueueAutoUpdate Observe(
         QueueWindowMetrics metrics,
-        int observedQueueMs,
         int currentBufferMs,
         int delayMs,
         int sampleRate)
@@ -58,36 +65,36 @@ internal sealed class QueueAutoTuner
         inputFrames += metrics.InputFrames;
         requestedFrames += metrics.RequestedFrames;
         emptyFrames += metrics.StarvedFrames;
-        queueTotalMs += Math.Max(0, observedQueueMs);
-        queueMinMs = Math.Min(queueMinMs, Math.Max(0, observedQueueMs));
-        queueMaxMs = Math.Max(queueMaxMs, Math.Max(0, observedQueueMs));
-        samples++;
+        queueFramesTotal += metrics.QueueFramesTotal;
+        queueSamples += metrics.QueueSamples;
 
-        if (samples < SamplesPerWindow)
+        if (metrics.QueueSamples > 0)
+        {
+            queueMinFrames = Math.Min(queueMinFrames, metrics.QueueMinFrames);
+            queueMaxFrames = Math.Max(queueMaxFrames, metrics.QueueMaxFrames);
+        }
+
+        monitorSamples++;
+        if (monitorSamples < SamplesPerWindow)
             return new QueueAutoUpdate(false, currentBufferMs, status);
 
         long windowInput = inputFrames;
         long windowRequested = requestedFrames;
         long windowEmpty = emptyFrames;
+        long measuredSamples = queueSamples;
+        long measuredTotal = queueFramesTotal;
+        long measuredMin = queueMinFrames;
+        long measuredMax = queueMaxFrames;
         bool hasPrimed = metrics.HasPrimed;
-        int averageQueue = (int)Math.Round((double)queueTotalMs / samples);
-        int minimumQueue = queueMinMs == int.MaxValue ? 0 : queueMinMs;
-        int peakQueue = queueMaxMs;
 
         inputFrames = 0;
         requestedFrames = 0;
         emptyFrames = 0;
-        queueTotalMs = 0;
-        queueMinMs = int.MaxValue;
-        queueMaxMs = 0;
-        samples = 0;
-
-        if (warmupRemaining > 0)
-        {
-            warmupRemaining--;
-            status = $"warming up · {warmupRemaining} window(s) left";
-            return new QueueAutoUpdate(false, currentBufferMs, status);
-        }
+        queueFramesTotal = 0;
+        queueSamples = 0;
+        queueMinFrames = long.MaxValue;
+        queueMaxFrames = 0;
+        monitorSamples = 0;
 
         if (windowInput < Math.Max(1, sampleRate / 2))
         {
@@ -103,10 +110,29 @@ internal sealed class QueueAutoTuner
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
+        if (measuredSamples < 4)
+        {
+            healthyWindows = 0;
+            status = "waiting for precise queue measurements";
+            return new QueueAutoUpdate(false, currentBufferMs, status);
+        }
+
+        int averageQueue = (int)Math.Round((double)measuredTotal / measuredSamples * 1000.0 / sampleRate);
+        int minimumQueue = (int)Math.Round((double)measuredMin * 1000.0 / sampleRate);
+        int peakQueue = (int)Math.Round((double)measuredMax * 1000.0 / sampleRate);
+
+        if (warmupRemaining > 0)
+        {
+            warmupRemaining--;
+            status = $"warming up · {warmupRemaining} window(s) left";
+            return new QueueAutoUpdate(false, currentBufferMs, status);
+        }
+
         if (cooldownWindows > 0)
         {
             cooldownWindows--;
-            status = $"checking stability · Q {averageQueue} ms · buffer {currentBufferMs} ms";
+            healthyWindows = 0;
+            status = $"checking recovery · Q {averageQueue} ms · buffer {currentBufferMs} ms";
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
@@ -115,16 +141,16 @@ internal sealed class QueueAutoTuner
         int reserveTolerance = Math.Max(10, currentBufferMs / 3);
         int queueSpread = peakQueue - minimumQueue;
 
-        // A truly empty queue or a measured drop below the configured reserve
-        // is a safety signal: add headroom before considering reductions.
+        // A genuine empty queue is a critical signal; respond more strongly.
         if (emptyRatio >= 0.0001 || minimumQueue < targetQueue - reserveTolerance)
         {
             healthyWindows = 0;
-            int next = Math.Clamp(currentBufferMs + 10, 20, 500);
+            int step = emptyRatio >= 0.0001 ? 15 : 10;
+            int next = Math.Clamp(currentBufferMs + step, 20, 500);
             if (next != currentBufferMs)
             {
                 cooldownWindows = 1;
-                status = $"increased · Q avg/min {averageQueue}/{minimumQueue} ms · empty {emptyRatio:P3}";
+                status = $"increased +{next - currentBufferMs} ms · Q avg/min {averageQueue}/{minimumQueue} ms · empty {emptyRatio:P3}";
                 return new QueueAutoUpdate(true, next, status);
             }
 
@@ -132,8 +158,6 @@ internal sealed class QueueAutoTuner
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
-        // A queue that is persistently above target is not a reason to lower
-        // the safety reserve; hold and let drift correction settle first.
         int highQueueTolerance = Math.Max(50, currentBufferMs / 2);
         if (averageQueue > targetQueue + highQueueTolerance)
         {
@@ -142,7 +166,8 @@ internal sealed class QueueAutoTuner
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
-        int stableSpreadLimit = Math.Max(50, currentBufferMs);
+        // Allow normal WASAPI period jitter while rejecting unstable queues.
+        int stableSpreadLimit = Math.Max(90, currentBufferMs * 2);
         bool stableWindow =
             emptyRatio <= 0.00001 &&
             minimumQueue >= targetQueue - reserveTolerance &&
@@ -152,16 +177,15 @@ internal sealed class QueueAutoTuner
         if (stableWindow)
         {
             healthyWindows++;
-            if (healthyWindows >= 3 && currentBufferMs > 20)
+            if (healthyWindows >= StableWindowsRequired && currentBufferMs > 20)
             {
-                int next = Math.Max(20, currentBufferMs - 5);
+                int next = Math.Max(20, currentBufferMs - 3);
                 healthyWindows = 0;
-                cooldownWindows = 1;
-                status = $"reduced · Q avg/min/peak {averageQueue}/{minimumQueue}/{peakQueue} ms";
+                status = $"reduced -3 ms · Q avg/min/peak {averageQueue}/{minimumQueue}/{peakQueue} ms";
                 return new QueueAutoUpdate(true, next, status);
             }
 
-            status = $"stable {healthyWindows}/3 · Q avg/min/peak {averageQueue}/{minimumQueue}/{peakQueue} ms";
+            status = $"stable {healthyWindows}/{StableWindowsRequired} · Q avg/min/peak {averageQueue}/{minimumQueue}/{peakQueue} ms";
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 

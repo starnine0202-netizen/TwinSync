@@ -1,17 +1,18 @@
-# TwinSync 0.5.1
+# TwinSync 0.6.1
 
 Windows 10/11 WPF application for routing one WASAPI playback loopback source to multiple independent playback devices.
 
 ## Current features
 - Select a shared loopback Capture Source and see all active playback endpoints at once.
 - Enable any number of output devices with checkboxes; wired and Bluetooth endpoints are treated equally.
-- Each output has independent manual Volume, Delay, Buffer target, Drift Correction, and live Queue display in milliseconds.
+- Each output has independent Volume, a five-band EQ (80 Hz, 250 Hz, 1 kHz, 4 kHz, 10 kHz), Volume Booster (100–300%), Delay, Buffer target, Drift Correction, and live Queue display in milliseconds.
 - Capture Source has independent manual Gain and a requested WASAPI engine-buffer control. Gain is live; the engine-buffer setting is used on the next routing start.
 - Per-output profiles are stored in `%AppData%\TwinSync\profiles.json`; per-source capture profiles are stored in `%AppData%\TwinSync\capture-sources.json`.
 - Local Human-in-the-Loop learning records manual changes and stable sessions, including Queue averages, minimums, peaks, and Queue-target deviation for both outputs and capture sources.
 - Learning only proposes settings. Recommendations require an explicit user action; manual controls are never removed or overwritten automatically.
 - Queue health has a configurable Human-in-the-Loop scoring influence. Per-output live diagnostics show the effective queue target, rolling session average, minimum, peak, and whether the current queue is below reserve, in range, or carrying excess delay.
-- Auto Queue evaluates 2-second windows of measured queue average/minimum/peak and genuine empty-queue frames. It lowers the runtime buffer by 5 ms only after repeated stable windows, raises it by 10 ms when reserve is breached, and never changes the saved manual buffer base or Delay.
+- Auto Queue samples the actual software queue on every WASAPI output callback and evaluates 1-second windows. It uses callback-level queue average/minimum/peak and genuine empty-queue frames; after one warm-up window and two stable windows it reduces runtime buffer by 3 ms, adds 10 ms when reserve is breached, and adds 15 ms on a genuine underrun. Manual buffer base and Delay are never changed.
+- Each output applies its own EQ and gain in the float audio path. A soft peak limiter controls digital overs; aggressive boost can still introduce audible compression.
 - One shared capture stream feeds independent bounded float queues. Test tone, device refresh, output-fault reporting, and Bluetooth Settings shortcut are included.
 
 ## Build
