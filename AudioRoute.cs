@@ -1,8 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using TwinSync.ExperimentalAudioEngine;
 
 namespace TwinSync;
 
@@ -11,6 +13,10 @@ internal sealed class AudioRoute : IDisposable
     private readonly FloatQueueProvider provider;
     private readonly WasapiOut output;
     private readonly QueueAutoTuner autoQueueTuner = new();
+    private readonly EndpointClockMonitor endpointClockMonitor;
+    private long latestMasterFrameEnd = -1;
+    private long latestCaptureTimestampTicks;
+    private long capturePacketsReceived;
     private bool autoQueueEnabled;
     private bool disposed;
 
@@ -29,6 +35,14 @@ internal sealed class AudioRoute : IDisposable
         output = new WasapiOut(device, AudioClientShareMode.Shared, true, 60);
         output.PlaybackStopped += Output_PlaybackStopped;
         output.Init(provider);
+
+        // Use the format reported by the initialized WASAPI endpoint.
+        // GetPosition() is expressed in output-device bytes, not source-reader bytes.
+        var endpointFormat = output.OutputWaveFormat;
+        endpointClockMonitor = new EndpointClockMonitor(
+            endpointFormat.SampleRate,
+            endpointFormat.BlockAlign,
+            Stopwatch.Frequency);
     }
 
     private void Output_PlaybackStopped(object? sender, StoppedEventArgs e)
@@ -46,6 +60,41 @@ internal sealed class AudioRoute : IDisposable
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
     public int UnderrunMilliseconds => provider.UnderrunMilliseconds;
     public int DriftCorrectionPpm => provider.DriftCorrectionPpm;
+    public long InputFramesReceived => provider.InputFramesReceived;
+    public long InputFramesEnqueued => provider.InputFramesEnqueued;
+    public long OverflowFrames => provider.OverflowFrames;
+    public long OutputFramesRequested => provider.OutputFramesRequested;
+    public long SourceFramesConsumed => provider.SourceFramesConsumed;
+    public long CapturePacketsReceived => Interlocked.Read(ref capturePacketsReceived);
+    public long LatestMasterFrameEnd => Interlocked.Read(ref latestMasterFrameEnd);
+    public long LatestCaptureTimestampTicks => Interlocked.Read(ref latestCaptureTimestampTicks);
+    public int EndpointSampleRate => output.OutputWaveFormat.SampleRate;
+    public int EndpointBlockAlign => output.OutputWaveFormat.BlockAlign;
+
+    /// <summary>
+    /// Samples WASAPI's endpoint position for diagnostics only. It does not change
+    /// playback timing, queue state, or the existing correction controller.
+    /// </summary>
+    public EndpointClockSample SampleEndpointClock()
+    {
+        long before = Stopwatch.GetTimestamp();
+        try
+        {
+            long positionBytes = output.GetPosition();
+            long after = Stopwatch.GetTimestamp();
+            long midpoint = before + ((after - before) / 2);
+            return endpointClockMonitor.Observe(positionBytes, midpoint);
+        }
+        catch (Exception ex)
+        {
+            endpointClockMonitor.Reset();
+            return new EndpointClockSample(
+                false, 0, 0, Stopwatch.GetTimestamp(),
+                new DriftEstimate(false, 0, 0, 0, "endpoint clock unavailable"),
+                "endpoint clock unavailable: " + ex.GetType().Name);
+        }
+    }
+
     public int RequestSoftSync() => provider.RequestSoftSync();
 
     public void SetAudioEnhancement(int boostPercent, int bassDb, int lowMidDb, int midDb, int presenceDb, int trebleDb) =>
@@ -79,6 +128,19 @@ internal sealed class AudioRoute : IDisposable
     }
 
     public void Write(byte[] data, int count) { if (!disposed) provider.Write(data, 0, count); }
+
+    public void Write(byte[] data, int count, long firstMasterFrame, long captureTimestampTicks)
+    {
+        if (disposed) return;
+        provider.Write(data, 0, count);
+
+        int frames = count / provider.WaveFormat.BlockAlign;
+        if (frames <= 0 || firstMasterFrame < 0) return;
+        Interlocked.Exchange(ref latestMasterFrameEnd, firstMasterFrame + frames);
+        Interlocked.Exchange(ref latestCaptureTimestampTicks, captureTimestampTicks);
+        Interlocked.Increment(ref capturePacketsReceived);
+    }
+
     public void PlayTestTone() => provider.WriteTestTone(660, 0.35f, 500);
 
     public void Dispose()
@@ -121,6 +183,11 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private bool hasPrimed;
     private bool isPrimed;
     private long totalStarvedFrames;
+    private long totalInputFramesReceived;
+    private long totalInputFramesEnqueued;
+    private long totalOverflowFrames;
+    private long totalOutputFramesRequested;
+    private long totalSourceFramesConsumed;
     private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
     private long windowQueueFramesTotal, windowQueueSamples;
     private long windowQueueMinFrames = long.MaxValue, windowQueueMaxFrames;
@@ -145,6 +212,11 @@ internal sealed class FloatQueueProvider : IWaveProvider
     }
     public int SampleRate => sampleRate;
     public int DriftCorrectionPpm => Volatile.Read(ref driftCorrectionPpm);
+    public long InputFramesReceived => Interlocked.Read(ref totalInputFramesReceived);
+    public long InputFramesEnqueued => Interlocked.Read(ref totalInputFramesEnqueued);
+    public long OverflowFrames => Interlocked.Read(ref totalOverflowFrames);
+    public long OutputFramesRequested => Interlocked.Read(ref totalOutputFramesRequested);
+    public long SourceFramesConsumed => Interlocked.Read(ref totalSourceFramesConsumed);
 
     public void SetAudioEnhancement(int boost, int bass, int lowMid, int mid, int presence, int treble)
     {
@@ -229,19 +301,28 @@ internal sealed class FloatQueueProvider : IWaveProvider
     {
         int incomingFrames = count / format.BlockAlign;
         if (incomingFrames <= 0) return;
+        Interlocked.Add(ref totalInputFramesReceived, incomingFrames);
 
         // If a single packet exceeds capacity, retain only its newest frames.
+        int skippedFrames = 0;
         if (incomingFrames > capacityFrames)
         {
-            int skippedFrames = incomingFrames - capacityFrames;
+            skippedFrames = incomingFrames - capacityFrames;
             offset += skippedFrames * format.BlockAlign;
             incomingFrames = capacityFrames;
         }
 
+        if (skippedFrames > 0)
+            Interlocked.Add(ref totalOverflowFrames, skippedFrames);
+
         lock (gate)
         {
             int overflow = Math.Max(0, queuedFrames + incomingFrames - capacityFrames);
-            if (overflow > 0) DropFrames(overflow);
+            if (overflow > 0)
+            {
+                DropFrames(overflow);
+                Interlocked.Add(ref totalOverflowFrames, overflow);
+            }
 
             int firstFrames = Math.Min(incomingFrames, capacityFrames - writeFrame);
             int firstBytes = firstFrames * format.BlockAlign;
@@ -261,6 +342,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
             writeFrame = (writeFrame + incomingFrames) % capacityFrames;
             queuedFrames += incomingFrames;
             windowInputFrames += incomingFrames;
+            Interlocked.Add(ref totalInputFramesEnqueued, incomingFrames);
         }
     }
 
@@ -279,6 +361,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 queuedFrames++;
             }
             windowInputFrames += frames;
+            Interlocked.Add(ref totalInputFramesReceived, frames);
+            Interlocked.Add(ref totalInputFramesEnqueued, frames);
         }
     }
 
@@ -297,6 +381,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
         outputSamples.Clear();
 
         long starvedThisRead = 0;
+        Interlocked.Add(ref totalOutputFramesRequested, framesRequested);
         lock (gate)
         {
             windowRequestedFrames += framesRequested;
@@ -365,7 +450,10 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 fractionalRead -= consume;
                 if (consume > 0)
                 {
-                    DropFrames(Math.Min(consume, queuedFrames));
+                    int actuallyConsumed = Math.Min(consume, queuedFrames);
+                    DropFrames(actuallyConsumed);
+                    if (actuallyConsumed > 0)
+                        Interlocked.Add(ref totalSourceFramesConsumed, actuallyConsumed);
                     if (queuedFrames == 0)
                     {
                         isPrimed = false;
