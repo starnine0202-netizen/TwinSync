@@ -10,7 +10,7 @@ Windows 10/11 WPF application for routing one WASAPI playback loopback source to
 - Per-output profiles are stored in `%AppData%\TwinSync\profiles.json`; per-source capture profiles are stored in `%AppData%\TwinSync\capture-sources.json`.
 - Local Human-in-the-Loop learning records manual changes and stable sessions, including Queue averages, minimums, peaks, and Queue-target deviation for both outputs and capture sources.
 - Learning only proposes settings. Recommendations require an explicit user action; manual controls are never removed or overwritten automatically.
-- Queue health has a configurable Human-in-the-Loop scoring influence.
+- Queue health has a configurable Human-in-the-Loop scoring influence. Per-output live diagnostics show the effective queue target, rolling session average, minimum, peak, and whether the current queue is below reserve, in range, or carrying excess delay.
 - One shared capture stream feeds independent bounded float queues. Test tone, device refresh, output-fault reporting, and Bluetooth Settings shortcut are included.
 
 ## Build

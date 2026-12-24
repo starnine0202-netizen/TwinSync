@@ -40,6 +40,7 @@ internal sealed class AudioRoute : IDisposable
     public int DelayMs { get => provider.DelayMs; set => provider.DelayMs = Math.Clamp(value, 0, 1500); }
     public int BufferMs { get => provider.BufferMs; set => provider.BufferMs = Math.Clamp(value, 20, 500); }
     public int EffectiveBufferMs => provider.BufferMs;
+    public int TargetQueueMilliseconds => DelayMs + EffectiveBufferMs;
     public bool AutoQueueEnabled => autoQueueEnabled;
     public bool DriftCorrection { get => provider.DriftCorrection; set => provider.DriftCorrection = value; }
     public int QueuedMilliseconds => provider.QueuedMilliseconds;

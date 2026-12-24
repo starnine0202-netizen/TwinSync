@@ -46,6 +46,7 @@
       </Grid>
       <DockPanel Margin="0,6,0,0"><CheckBox Content="Adaptive drift correction" IsChecked="{Binding DriftCorrection, Mode=TwoWay}" Foreground="#D8E2EE"/><TextBlock Text="{Binding QueueText}" Foreground="#A7E5CB" FontWeight="Bold" DockPanel.Dock="Right"/></DockPanel>
       <DockPanel Margin="0,5,0,0"><CheckBox Content="Auto Queue stabilization" IsChecked="{Binding AutoQueueEnabled, Mode=TwoWay}" Foreground="#A7E5CB" FontWeight="SemiBold"/><TextBlock Text="{Binding AutoQueueStatusText}" Foreground="#7FC7FF" DockPanel.Dock="Right" VerticalAlignment="Center"/></DockPanel>
+      <TextBlock Text="{Binding QueueTelemetryText}" Foreground="#D0DCE9" FontSize="11" Margin="0,6,0,0"/>
       <TextBlock Text="Auto mode adjusts only the runtime buffer. Delay and your manual buffer base are preserved; switch it off to restore manual control." Foreground="#91A5BD" FontSize="11" Margin="0,2,0,0"/>
      </StackPanel>
     </Border>

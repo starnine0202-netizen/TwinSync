@@ -522,6 +522,11 @@ public partial class MainWindow : Window
             {
                 vm.UpdateAutoQueue(vm.BufferMs, "manual mode");
             }
+
+            vm.UpdateQueueTelemetry(
+                pair.Value.TargetQueueMilliseconds,
+                pair.Value.EffectiveBufferMs,
+                vm.Observation);
         }
     }
 

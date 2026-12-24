@@ -17,6 +17,7 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     private bool autoQueueEnabled;
     private int effectiveBufferMs;
     private string autoQueueStatusText = "MANUAL · automatic queue is off";
+    private string queueTelemetryText = "Queue diagnostics appear when routing starts.";
     private int queueMilliseconds = -1;
 
     public MMDevice Device { get; }
@@ -121,6 +122,31 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
     }
 
     public string QueueText => QueueMilliseconds < 0 ? "Queue: --" : $"Queue: {QueueMilliseconds} ms";
+
+    public string QueueTelemetryText
+    {
+        get => queueTelemetryText;
+        private set => Set(ref queueTelemetryText, value);
+    }
+
+    public void UpdateQueueTelemetry(int targetQueueMs, int effectiveBufferMs, QueueObservation observation)
+    {
+        if (observation.Count == 0 || QueueMilliseconds < 0)
+        {
+            QueueTelemetryText = "Target: -- · Avg: -- · Min: -- · Peak: --";
+            return;
+        }
+
+        int tolerance = Math.Max(60, effectiveBufferMs * 3 / 4);
+        string health = QueueMilliseconds < targetQueueMs - tolerance
+            ? "LOW · below reserve"
+            : QueueMilliseconds > targetQueueMs + Math.Max(100, effectiveBufferMs)
+                ? "HIGH · excess queue"
+                : "IN RANGE";
+
+        QueueTelemetryText =
+            $"Target {targetQueueMs} ms · Avg {observation.AverageMs} · Min {observation.MinMs} · Peak {observation.MaxMs} ms · {health}";
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
