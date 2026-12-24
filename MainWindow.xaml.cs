@@ -337,6 +337,13 @@ public partial class MainWindow : Window
 
             foreach (var vm in selected)
             {
+                // Starting Auto Sync means every selected output participates in
+                // clock-drift correction. Older saved profiles may contain false
+                // from a previous manual setting; normalize them here so one
+                // Bluetooth route cannot silently run without clock correction.
+                if (!vm.DriftCorrection)
+                    vm.DriftCorrection = true;
+
                 var route = new AudioRoute(vm.Device, capture.WaveFormat)
                 {
                     VolumePercent = vm.Volume,
@@ -370,7 +377,7 @@ public partial class MainWindow : Window
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
             autoSyncTimer.Start();
-            AutoSyncStatusText.Text = "Automatic soft sync ON · queue check every 5 seconds · audio streams are not restarted.";
+            AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
             StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
             HealthText.Text = "One shared capture stream · independent per-device queues and settings.";
         }
