@@ -141,20 +141,36 @@ internal sealed class QueueAutoTuner
         int reserveTolerance = Math.Max(10, currentBufferMs / 3);
         int queueSpread = peakQueue - minimumQueue;
 
-        // A genuine empty queue is a critical signal; respond more strongly.
-        if (emptyRatio >= 0.0001 || minimumQueue < targetQueue - reserveTolerance)
+        // A genuine empty queue is the strongest signal. Scale the response
+        // to the measured silence duration instead of adding a fixed 15 ms.
+        // This makes recovery faster after a substantial underrun while keeping
+        // small transient dips conservative.
+        if (windowEmpty > 0 || minimumQueue < targetQueue - reserveTolerance)
         {
             healthyWindows = 0;
-            int step = emptyRatio >= 0.0001 ? 15 : 10;
+            int step;
+            if (windowEmpty > 0)
+            {
+                double gapMilliseconds = windowEmpty * 1000.0 / sampleRate;
+                step = Math.Clamp((int)Math.Ceiling(gapMilliseconds * 1.25), 15, 75);
+            }
+            else
+            {
+                step = 10;
+            }
+
             int next = Math.Clamp(currentBufferMs + step, 20, 500);
             if (next != currentBufferMs)
             {
                 cooldownWindows = 1;
-                status = $"increased +{next - currentBufferMs} ms · Q avg/min {averageQueue}/{minimumQueue} ms · empty {emptyRatio:P3}";
+                string recovery = windowEmpty > 0
+                    ? $"gap {windowEmpty * 1000.0 / sampleRate:F1} ms"
+                    : "queue reserve low";
+                status = $"increased +{next - currentBufferMs} ms · {recovery} · Q avg/min {averageQueue}/{minimumQueue} ms";
                 return new QueueAutoUpdate(true, next, status);
             }
 
-            status = $"500 ms ceiling · Q {averageQueue} ms · check endpoint";
+            status = $"500 ms ceiling · gap {windowEmpty * 1000.0 / sampleRate:F1} ms · check source/endpoint";
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
