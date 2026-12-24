@@ -2,7 +2,7 @@ using System;
 
 namespace TwinSync.ExperimentalAudioEngine;
 
-internal readonly record struct EndpointClockSample(
+internal sealed record EndpointClockSample(
     bool IsValid,
     long PositionBytes,
     long PositionFrames,
