@@ -18,6 +18,10 @@ public partial class MainWindow : Window
     private readonly List<MMDevice> devices = new();
     private readonly Dictionary<string, OutputProfile> profiles = new();
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer profileSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
+    private readonly LearningEngine learner = new();
+    private Stopwatch? sessionClock;
+    private bool sessionFaulted;
     private WasapiLoopbackCapture? capture;
     private AudioRoute? routeA, routeB;
     private bool loadingControls;
@@ -28,7 +32,14 @@ public partial class MainWindow : Window
         InitializeComponent();
         LoadProfiles();
         meterTimer.Tick += (_, _) => UpdateQueueStatus();
+        profileSaveTimer.Tick += (_, _) =>
+        {
+            profileSaveTimer.Stop();
+            SaveProfiles();
+            RecordPendingLearningAdjustments();
+        };
         RefreshDevices();
+        UpdateLearningStatus();
     }
 
     private void LoadProfiles()
@@ -116,6 +127,8 @@ public partial class MainWindow : Window
             routeA.Start();
             routeB.Start();
             capture.StartRecording();
+            sessionClock = Stopwatch.StartNew();
+            sessionFaulted = false;
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
             meterTimer.Start();
@@ -139,7 +152,7 @@ public partial class MainWindow : Window
 
     private void Route_Faulted(string message)
     {
-        Dispatcher.BeginInvoke(new Action(() => HealthText.Text = "Output fault: " + message + ". The other output is not deliberately stopped."));
+        Dispatcher.BeginInvoke(new Action(() => { sessionFaulted = true; HealthText.Text = "Output fault: " + message + ". The other output is not deliberately stopped."; }));
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopRouting();
@@ -147,6 +160,18 @@ public partial class MainWindow : Window
     private void StopRouting()
     {
         meterTimer.Stop();
+        profileSaveTimer.Stop();
+        SaveProfiles();
+        if (sessionClock != null)
+        {
+            double seconds = sessionClock.Elapsed.TotalSeconds;
+            if (routeA != null) learner.RecordSession(routeA.DeviceId, routeA.DeviceName, GetProfile(true), seconds, !sessionFaulted);
+            if (routeB != null) learner.RecordSession(routeB.DeviceId, routeB.DeviceName, GetProfile(false), seconds, !sessionFaulted);
+            learner.Save();
+            sessionClock.Stop();
+            sessionClock = null;
+            UpdateLearningStatus();
+        }
         if (capture != null)
         {
             capture.DataAvailable -= Capture_DataAvailable;
@@ -195,7 +220,32 @@ public partial class MainWindow : Window
             BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value),
             DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true
         };
-        SaveProfiles();
+        profileSaveTimer.Stop();
+        profileSaveTimer.Start();
+    }
+
+    private OutputProfile GetProfile(bool first) => new()
+    {
+        Volume = (int)(first ? VolumeASlider.Value : VolumeBSlider.Value),
+        DelayMs = (int)(first ? DelayASlider.Value : DelayBSlider.Value),
+        BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value),
+        DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true
+    };
+
+    private void RecordPendingLearningAdjustments()
+    {
+        if (OutputABox.SelectedItem is MMDevice a) learner.RecordAdjustment(a.ID, a.FriendlyName, GetProfile(true));
+        if (OutputBBox.SelectedItem is MMDevice b) learner.RecordAdjustment(b.ID, b.FriendlyName, GetProfile(false));
+        learner.Save();
+        UpdateLearningStatus();
+    }
+
+    private void UpdateLearningStatus()
+    {
+        if (!IsInitialized) return;
+        LearningText.Text = learner.Enabled
+            ? $"Local learning ON · {learner.LearnedDeviceCount} device(s) with stable learned settings · {learner.AdjustmentCount} adjustments · {learner.SessionCount} sessions"
+            : "Local learning is paused.";
     }
 
     private void UpdateLabels()
@@ -240,7 +290,9 @@ public partial class MainWindow : Window
         StopRouting();
         foreach (var d in devices) d.Dispose();
         enumerator.Dispose();
+        profileSaveTimer.Stop();
         SaveProfiles();
+        learner.Save();
         base.OnClosed(e);
     }
 }
