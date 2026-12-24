@@ -15,6 +15,9 @@ internal sealed class AudioRoute : IDisposable
     private readonly WaveFormat endpointWaveFormat;
     private readonly QueueAutoTuner autoQueueTuner = new();
     private readonly EndpointClockMonitor endpointClockMonitor;
+    private readonly object endpointClockGate = new();
+    private readonly Timer endpointClockTimer;
+    private EndpointClockSample? latestEndpointClockSample;
     private long latestMasterFrameEnd = -1;
     private long latestCaptureTimestampTicks;
     private long capturePacketsReceived;
@@ -44,6 +47,8 @@ internal sealed class AudioRoute : IDisposable
             endpointWaveFormat.SampleRate,
             endpointWaveFormat.BlockAlign,
             Stopwatch.Frequency);
+        endpointClockTimer = new Timer(
+            EndpointClockTimer_Tick, null, Timeout.Infinite, Timeout.Infinite);
     }
 
     private void Output_PlaybackStopped(object? sender, StoppedEventArgs e)
@@ -73,26 +78,42 @@ internal sealed class AudioRoute : IDisposable
     public int EndpointBlockAlign => endpointWaveFormat.BlockAlign;
 
     /// <summary>
-    /// Samples WASAPI's endpoint position for diagnostics only. It does not change
-    /// playback timing, queue state, or the existing correction controller.
+    /// Latest background sample of WASAPI's endpoint position. The sample is
+    /// diagnostic only and is never connected to the live correction controller.
     /// </summary>
-    public EndpointClockSample SampleEndpointClock()
+    public EndpointClockSample? LatestEndpointClockSample
     {
-        long before = Stopwatch.GetTimestamp();
-        try
+        get
         {
-            long positionBytes = output.GetPosition();
-            long after = Stopwatch.GetTimestamp();
-            long midpoint = before + ((after - before) / 2);
-            return endpointClockMonitor.Observe(positionBytes, midpoint);
+            lock (endpointClockGate)
+                return latestEndpointClockSample;
         }
-        catch (Exception ex)
+    }
+
+    private void EndpointClockTimer_Tick(object? state)
+    {
+        lock (endpointClockGate)
         {
-            endpointClockMonitor.Reset();
-            return new EndpointClockSample(
-                false, 0, 0, Stopwatch.GetTimestamp(),
-                new DriftEstimate(false, 0, 0, 0, "endpoint clock unavailable"),
-                "endpoint clock unavailable: " + ex.GetType().Name);
+            if (disposed) return;
+
+            try
+            {
+                // NAudio 2.2.1 GetPosition() uses IAudioClock and internally
+                // adjusts its position to the current QPC. Timestamp immediately
+                // after the call to keep the external monotonic time close to it.
+                long positionBytes = output.GetPosition();
+                long timestampTicks = Stopwatch.GetTimestamp();
+                latestEndpointClockSample = endpointClockMonitor.Observe(
+                    positionBytes, timestampTicks);
+            }
+            catch (Exception ex)
+            {
+                endpointClockMonitor.Reset();
+                latestEndpointClockSample = new EndpointClockSample(
+                    false, 0, 0, Stopwatch.GetTimestamp(),
+                    new DriftEstimate(false, 0, 0, 0, "endpoint clock unavailable"),
+                    "endpoint clock unavailable: " + ex.GetType().Name);
+            }
         }
     }
 
@@ -100,7 +121,12 @@ internal sealed class AudioRoute : IDisposable
 
     public void SetAudioEnhancement(int boostPercent, int bassDb, int lowMidDb, int midDb, int presenceDb, int trebleDb) =>
         provider.SetAudioEnhancement(boostPercent, bassDb, lowMidDb, midDb, presenceDb, trebleDb);
-    public void Start() => output.Play();
+    public void Start()
+    {
+        output.Play();
+        // Keep COM/WASAPI clock queries off the WPF dispatcher and audio render callback.
+        endpointClockTimer.Change(0, 500);
+    }
 
     public void SetAutoQueueEnabled(bool enabled, int manualBufferMs)
     {
@@ -146,11 +172,16 @@ internal sealed class AudioRoute : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
-        try { output.Stop(); } catch { }
-        output.PlaybackStopped -= Output_PlaybackStopped;
-        output.Dispose();
+        lock (endpointClockGate)
+        {
+            if (disposed) return;
+            disposed = true;
+            endpointClockTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            endpointClockTimer.Dispose();
+            try { output.Stop(); } catch { }
+            output.PlaybackStopped -= Output_PlaybackStopped;
+            output.Dispose();
+        }
     }
 }
 
