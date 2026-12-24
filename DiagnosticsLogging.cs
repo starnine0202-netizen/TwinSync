@@ -77,7 +77,7 @@ public partial class MainWindow
             {
                 var route = pair.Value;
                 var vm = outputDevices.FirstOrDefault(item => item.DeviceId == pair.Key);
-                var endpointClock = route.SampleEndpointClock();
+                var endpointClock = route.LatestEndpointClockSample;
                 return new
                 {
                     deviceId = pair.Key,
@@ -109,16 +109,16 @@ public partial class MainWindow
                     sourceFramesDequeued = route.SourceFramesConsumed,
                     endpointClock = new
                     {
-                        status = endpointClock.Status,
-                        isValid = endpointClock.IsValid,
-                        positionBytes = endpointClock.PositionBytes,
-                        positionFrames = endpointClock.PositionFrames,
+                        status = endpointClock?.Status ?? "sampling pending",
+                        isValid = endpointClock?.IsValid ?? false,
+                        positionBytes = endpointClock?.PositionBytes,
+                        positionFrames = endpointClock?.PositionFrames,
                         sampleRate = route.EndpointSampleRate,
                         blockAlign = route.EndpointBlockAlign,
-                        positionTimestampTicks = endpointClock.TimestampTicks,
-                        driftPpm = endpointClock.Drift.DriftPpm,
-                        confidence = endpointClock.Drift.Confidence,
-                        windowMilliseconds = endpointClock.Drift.WindowMilliseconds
+                        positionTimestampTicks = endpointClock?.TimestampTicks,
+                        driftPpm = endpointClock?.Drift.DriftPpm,
+                        confidence = endpointClock?.Drift.Confidence,
+                        windowMilliseconds = endpointClock?.Drift.WindowMilliseconds
                     },
                     eqDb = vm == null ? null : new
                     {
