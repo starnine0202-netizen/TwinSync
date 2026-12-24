@@ -764,7 +764,9 @@ internal sealed class OutputProfile
     public int DelayMs { get; set; }
     public int BufferMs { get; set; } = 100;
     public bool DriftCorrection { get; set; } = true;
-    public bool AutoQueueEnabled { get; set; }
+    // New output profiles enable adaptive gap protection by default.
+    // Existing saved profiles keep the user's explicit on/off choice.
+    public bool AutoQueueEnabled { get; set; } = true;
     public bool Selected { get; set; }
     public bool SelectionConfigured { get; set; }
 }
