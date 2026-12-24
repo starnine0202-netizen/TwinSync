@@ -381,6 +381,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
         outputSamples.Clear();
 
         long starvedThisRead = 0;
+        long sourceFramesConsumedThisRead = 0;
         Interlocked.Add(ref totalOutputFramesRequested, framesRequested);
         lock (gate)
         {
@@ -452,8 +453,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 {
                     int actuallyConsumed = Math.Min(consume, queuedFrames);
                     DropFrames(actuallyConsumed);
-                    if (actuallyConsumed > 0)
-                        Interlocked.Add(ref totalSourceFramesConsumed, actuallyConsumed);
+                    sourceFramesConsumedThisRead += actuallyConsumed;
                     if (queuedFrames == 0)
                     {
                         isPrimed = false;
@@ -463,6 +463,9 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 }
             }
 
+            // Publish callback counters once per WASAPI read, not once per audio frame.
+            if (sourceFramesConsumedThisRead > 0)
+                Interlocked.Add(ref totalSourceFramesConsumed, sourceFramesConsumedThisRead);
             if (starvedThisRead > 0)
                 Interlocked.Add(ref totalStarvedFrames, starvedThisRead);
         }
