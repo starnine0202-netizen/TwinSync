@@ -387,6 +387,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     {
         if (!isPrimed || queuedFrames <= 0)
         {
+            softSyncCorrection = 0;
+            softSyncRemainingSeconds = 0;
             Volatile.Write(ref driftCorrectionPpm, 0);
             return 1.0;
         }
@@ -428,6 +430,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
         else
         {
             ResetDriftControllerUnsafe();
+            softSyncCorrection = 0;
+            softSyncRemainingSeconds = 0;
         }
 
         double softSync = 0;
