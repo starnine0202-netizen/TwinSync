@@ -134,12 +134,12 @@ public partial class MainWindow : Window
 
     private void Capture_RecordingStopped(object? sender, StoppedEventArgs e)
     {
-        if (e.Exception != null) Dispatcher.BeginInvoke(() => StatusText.Text = "Capture stopped: " + e.Exception.Message);
+        if (e.Exception != null) Dispatcher.BeginInvoke(new Action(() => StatusText.Text = "Capture stopped: " + e.Exception.Message));
     }
 
     private void Route_Faulted(string message)
     {
-        Dispatcher.BeginInvoke(() => HealthText.Text = "Output fault: " + message + ". The other output is not deliberately stopped.");
+        Dispatcher.BeginInvoke(new Action(() => HealthText.Text = "Output fault: " + message + ". The other output is not deliberately stopped."));
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopRouting();
