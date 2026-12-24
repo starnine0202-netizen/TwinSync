@@ -534,7 +534,9 @@ public partial class MainWindow : Window
                 pair.Value.TargetQueueMilliseconds,
                 pair.Value.EffectiveBufferMs,
                 vm.Observation,
-                pair.Value.UnderrunMilliseconds);
+                pair.Value.UnderrunMilliseconds,
+                pair.Value.DriftCorrectionPpm,
+                pair.Value.DriftCorrection);
         }
     }
 

@@ -1,4 +1,4 @@
-# TwinSync 0.6.1
+# TwinSync 0.6.3
 
 Windows 10/11 WPF application for routing one WASAPI playback loopback source to multiple independent playback devices.
 
@@ -28,6 +28,11 @@ dotnet build -c Release
 - Loopback is requested as 32-bit IEEE float; unsupported device formats fail with a clear error.
 - The Capture engine buffer is a requested WASAPI capture-buffer length, not a measured end-to-end latency. Lower requests can increase CPU usage or dropouts.
 - Queue milliseconds measure TwinSync's software queue, not Bluetooth codec or headset hardware latency.
-- Drift correction is adaptive per-output queue-rate correction, not hardware clock synchronization. It cannot eliminate every device's intrinsic Bluetooth latency.
+- Drift correction uses a filtered per-output PI clock servo. The live `Trim` value reports the applied correction in ppm. This compensates long-term clock-rate differences; it cannot remove a device's fixed Bluetooth/codec latency, which remains a manual Delay adjustment.
 - No audio content is recorded. Learning data and device profiles stay local under the current Windows user profile.
 - A Windows Actions build is a compile check only; real-time performance and multi-device synchronization still require testing on the user's Windows hardware.
+
+
+## Continuous clock-drift correction — 0.6.3
+
+Each output now has an independent, low-pass-filtered PI controller. It measures the difference between the live software queue and that output's target, then continuously adjusts the source-frame consumption ratio. The integral term learns persistent clock-rate mismatch; anti-windup bounds the correction to ±0.4%. The output telemetry reports the applied clock trim in ppm. This is asynchronous rate matching, not a shared hardware clock or acoustic latency measurement. Keep manual Delay for fixed endpoint/Bluetooth latency.

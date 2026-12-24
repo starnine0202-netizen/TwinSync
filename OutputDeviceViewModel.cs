@@ -153,12 +153,13 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
         private set => Set(ref queueTelemetryText, value);
     }
 
-    public void UpdateQueueTelemetry(int targetQueueMs, int effectiveBufferMs, QueueObservation observation, int underrunMs)
+    public void UpdateQueueTelemetry(int targetQueueMs, int effectiveBufferMs, QueueObservation observation, int underrunMs, int clockTrimPpm, bool driftCorrectionEnabled)
     {
         UnderrunMilliseconds = Math.Max(0, underrunMs);
         if (observation.Count == 0 || QueueMilliseconds < 0)
         {
-            QueueTelemetryText = $"Target: -- · Avg: -- · Min: -- · Peak: -- · Audio gaps: {UnderrunMilliseconds} ms";
+            string clockStatus = driftCorrectionEnabled ? $"Trim {clockTrimPpm:+#;-#;0} ppm" : "Trim OFF";
+            QueueTelemetryText = $"Target: -- · Avg: -- · Min: -- · Peak: -- · Audio gaps: {UnderrunMilliseconds} ms · {clockStatus}";
             return;
         }
 
@@ -169,8 +170,9 @@ internal sealed class OutputDeviceViewModel : INotifyPropertyChanged
                 ? "HIGH · excess queue"
                 : "IN RANGE";
 
+        string trimStatus = driftCorrectionEnabled ? $"Trim {clockTrimPpm:+#;-#;0} ppm" : "Trim OFF";
         QueueTelemetryText =
-            $"Target {targetQueueMs} ms · Avg {observation.AverageMs} · Min {observation.MinMs} · Peak {observation.MaxMs} ms · {health} · Audio gaps {UnderrunMilliseconds} ms";
+            $"Target {targetQueueMs} ms · Avg {observation.AverageMs} · Min {observation.MinMs} · Peak {observation.MaxMs} ms · {health} · Audio gaps {UnderrunMilliseconds} ms · {trimStatus}";
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

@@ -45,6 +45,7 @@ internal sealed class AudioRoute : IDisposable
     public bool DriftCorrection { get => provider.DriftCorrection; set => provider.DriftCorrection = value; }
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
     public int UnderrunMilliseconds => provider.UnderrunMilliseconds;
+    public int DriftCorrectionPpm => provider.DriftCorrectionPpm;
 
     public void SetAudioEnhancement(int boostPercent, int bassDb, int lowMidDb, int midDb, int presenceDb, int trebleDb) =>
         provider.SetAudioEnhancement(boostPercent, bassDb, lowMidDb, midDb, presenceDb, trebleDb);
@@ -92,6 +93,11 @@ internal sealed class AudioRoute : IDisposable
 internal sealed class FloatQueueProvider : IWaveProvider
 {
     private readonly object gate = new();
+    // Per-output PI clock servo for asynchronous endpoint clock matching.
+    private const double DriftProportionalGain = 1.2;
+    private const double DriftIntegralGain = 0.36;
+    private const double MaxDriftCorrection = 0.004;
+    private const double QueueErrorFilterTimeSeconds = 0.15;
     private readonly WaveFormat format;
     private readonly int channels;
     private readonly int sampleRate;
@@ -99,6 +105,10 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private readonly int capacityFrames;
     private int readFrame, writeFrame, queuedFrames;
     private double fractionalRead;
+    private double filteredQueueErrorSeconds;
+    private double driftIntegralSeconds;
+    private bool driftFilterInitialized;
+    private int driftCorrectionPpm;
     private bool hasPrimed;
     private bool isPrimed;
     private long totalStarvedFrames;
@@ -125,6 +135,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
         }
     }
     public int SampleRate => sampleRate;
+    public int DriftCorrectionPpm => Volatile.Read(ref driftCorrectionPpm);
 
     public void SetAudioEnhancement(int boost, int bass, int lowMid, int mid, int presence, int treble)
     {
@@ -261,12 +272,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
             windowQueueMaxFrames = Math.Max(windowQueueMaxFrames, queuedFrames);
 
             int targetFrames = Math.Clamp((DelayMs + BufferMs) * sampleRate / 1000, 0, capacityFrames - 4);
-            double ratio = 1.0;
-            if (DriftCorrection)
-            {
-                int error = queuedFrames - targetFrames;
-                ratio += Math.Clamp((double)error / sampleRate * 0.02, -0.004, 0.004);
-            }
+            double ratio = GetDriftCorrectionRatioUnsafe(targetFrames, framesRequested);
 
             for (int f = 0; f < framesRequested; f++)
             {
@@ -293,6 +299,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 if (queuedFrames <= 0)
                 {
                     isPrimed = false;
+                    driftFilterInitialized = false;
+                    Volatile.Write(ref driftCorrectionPpm, 0);
                     if (hasPrimed)
                     {
                         windowStarvedFrames++;
@@ -322,7 +330,11 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 {
                     DropFrames(Math.Min(consume, queuedFrames));
                     if (queuedFrames == 0)
+                    {
                         isPrimed = false;
+                        driftFilterInitialized = false;
+                        Volatile.Write(ref driftCorrectionPpm, 0);
+                    }
                 }
             }
 
@@ -330,6 +342,69 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 Interlocked.Add(ref totalStarvedFrames, starvedThisRead);
         }
         return count;
+    }
+
+    // Called only while holding gate. A filtered PI controller tracks the
+    // long-term clock-rate difference between this output endpoint and the
+    // shared capture stream. The integral term learns steady clock offset;
+    // anti-windup keeps the correction bounded during startup/dropouts.
+    private double GetDriftCorrectionRatioUnsafe(int targetFrames, int framesRequested)
+    {
+        if (!DriftCorrection)
+        {
+            ResetDriftControllerUnsafe();
+            return 1.0;
+        }
+
+        // Do not train the clock servo on startup pre-roll or an empty queue.
+        if (!isPrimed || queuedFrames <= 0)
+        {
+            Volatile.Write(ref driftCorrectionPpm, 0);
+            return 1.0;
+        }
+
+        double elapsedSeconds = Math.Clamp((double)framesRequested / sampleRate, 0.001, 0.1);
+        double queueErrorSeconds = (double)(queuedFrames - targetFrames) / sampleRate;
+
+        if (!driftFilterInitialized)
+        {
+            filteredQueueErrorSeconds = queueErrorSeconds;
+            driftFilterInitialized = true;
+        }
+        else
+        {
+            double alpha = 1.0 - Math.Exp(-elapsedSeconds / QueueErrorFilterTimeSeconds);
+            filteredQueueErrorSeconds += alpha * (queueErrorSeconds - filteredQueueErrorSeconds);
+        }
+
+        double proportional = DriftProportionalGain * filteredQueueErrorSeconds;
+        double candidate = proportional + DriftIntegralGain * driftIntegralSeconds;
+        bool pushingFurtherIntoLimit =
+            (candidate >= MaxDriftCorrection && filteredQueueErrorSeconds > 0) ||
+            (candidate <= -MaxDriftCorrection && filteredQueueErrorSeconds < 0);
+
+        if (!pushingFurtherIntoLimit)
+        {
+            driftIntegralSeconds += filteredQueueErrorSeconds * elapsedSeconds;
+            double maxIntegral = MaxDriftCorrection / DriftIntegralGain;
+            driftIntegralSeconds = Math.Clamp(driftIntegralSeconds, -maxIntegral, maxIntegral);
+        }
+
+        double correction = Math.Clamp(
+            proportional + DriftIntegralGain * driftIntegralSeconds,
+            -MaxDriftCorrection,
+            MaxDriftCorrection);
+
+        Volatile.Write(ref driftCorrectionPpm, (int)Math.Round(correction * 1_000_000.0));
+        return 1.0 + correction;
+    }
+
+    private void ResetDriftControllerUnsafe()
+    {
+        filteredQueueErrorSeconds = 0;
+        driftIntegralSeconds = 0;
+        driftFilterInitialized = false;
+        Volatile.Write(ref driftCorrectionPpm, 0);
     }
 
     private void DropFrames(int frames)
