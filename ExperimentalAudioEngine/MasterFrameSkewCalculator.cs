@@ -16,6 +16,7 @@ internal readonly record struct MasterFrameSkew(
     long SpreadFrames,
     double SpreadMilliseconds,
     double TimestampSpreadMilliseconds,
+    double SampleAgeMilliseconds,
     string Status);
 
 /// <summary>
@@ -29,7 +30,9 @@ internal static class MasterFrameSkewCalculator
         IReadOnlyCollection<MasterFramePosition> positions,
         int sampleRate,
         long timestampFrequency,
-        double maximumTimestampSpreadMilliseconds = 50)
+        double maximumTimestampSpreadMilliseconds = 50,
+        long comparisonTimestampTicks = 0,
+        double maximumSampleAgeMilliseconds = 250)
     {
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate));
@@ -39,6 +42,10 @@ internal static class MasterFrameSkewCalculator
             double.IsNaN(maximumTimestampSpreadMilliseconds) ||
             double.IsInfinity(maximumTimestampSpreadMilliseconds))
             throw new ArgumentOutOfRangeException(nameof(maximumTimestampSpreadMilliseconds));
+        if (maximumSampleAgeMilliseconds <= 0 ||
+            double.IsNaN(maximumSampleAgeMilliseconds) ||
+            double.IsInfinity(maximumSampleAgeMilliseconds))
+            throw new ArgumentOutOfRangeException(nameof(maximumSampleAgeMilliseconds));
 
         long minFrame = long.MaxValue;
         long maxFrame = long.MinValue;
@@ -59,13 +66,22 @@ internal static class MasterFrameSkewCalculator
         }
 
         if (count < 2)
-            return new(false, count, 0, 0, 0, 0, 0, "at least two valid output positions are required");
+            return new(false, count, 0, 0, 0, 0, 0, 0, "at least two valid output positions are required");
 
         long spreadFrames = maxFrame - minFrame;
         long timestampSpreadTicks = maxTimestamp - minTimestamp;
         double timestampSpreadMs = timestampSpreadTicks * 1000.0 / timestampFrequency;
         double spreadMs = spreadFrames * 1000.0 / sampleRate;
-        bool comparable = timestampSpreadMs <= maximumTimestampSpreadMilliseconds;
+        long comparisonTicks = comparisonTimestampTicks > 0 ? comparisonTimestampTicks : maxTimestamp;
+        double sampleAgeMs = Math.Max(0, comparisonTicks - minTimestamp) * 1000.0 / timestampFrequency;
+        bool timeAligned = timestampSpreadMs <= maximumTimestampSpreadMilliseconds;
+        bool fresh = sampleAgeMs <= maximumSampleAgeMilliseconds;
+        bool comparable = timeAligned && fresh;
+        string status = !timeAligned
+            ? "render snapshots are too far apart in time"
+            : !fresh
+                ? "render snapshots are stale"
+                : "comparable render snapshots";
 
         return new(
             comparable,
@@ -75,6 +91,7 @@ internal static class MasterFrameSkewCalculator
             spreadFrames,
             spreadMs,
             timestampSpreadMs,
-            comparable ? "comparable render snapshots" : "render snapshots are too far apart in time");
+            sampleAgeMs,
+            status);
     }
 }
