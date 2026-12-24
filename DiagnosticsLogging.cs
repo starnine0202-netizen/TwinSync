@@ -1,10 +1,12 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using TwinSync.ExperimentalAudioEngine;
 
 namespace TwinSync;
 
@@ -73,6 +75,18 @@ public partial class MainWindow
 
             var source = SourceBox.SelectedItem as NAudio.CoreAudioApi.MMDevice;
             var wave = capture?.WaveFormat;
+            var masterFramePositions = routes.Select(pair =>
+            {
+                var route = pair.Value;
+                return new MasterFramePosition(
+                    pair.Key,
+                    route.LatestMasterFrameConsumed,
+                    route.LatestMasterFrameConsumedTimestampTicks);
+            }).ToArray();
+            var masterFrameComparison = MasterFrameSkewCalculator.Compare(
+                masterFramePositions,
+                sampleRate: Math.Max(1, wave?.SampleRate ?? 1),
+                timestampFrequency: Stopwatch.Frequency);
             var outputs = routes.Select(pair =>
             {
                 var route = pair.Value;
@@ -107,6 +121,8 @@ public partial class MainWindow
                     queueOverflowFrames = route.OverflowFrames,
                     wasapiOutputFramesRequested = route.OutputFramesRequested,
                     sourceFramesDequeued = route.SourceFramesConsumed,
+                    latestMasterFrameConsumed = route.LatestMasterFrameConsumed,
+                    latestMasterFrameConsumedTimestampTicks = route.LatestMasterFrameConsumedTimestampTicks,
                     endpointClock = new
                     {
                         status = endpointClock?.Status ?? "sampling pending",
@@ -174,6 +190,19 @@ public partial class MainWindow
                 }).ToArray(),
                 status = StatusText.Text,
                 health = HealthText.Text,
+                masterFrameComparison = new
+                {
+                    status = masterFrameComparison.Status,
+                    isComparable = masterFrameComparison.IsComparable,
+                    outputCount = masterFrameComparison.OutputCount,
+                    minimumMasterFrame = masterFrameComparison.MinimumMasterFrame,
+                    maximumMasterFrame = masterFrameComparison.MaximumMasterFrame,
+                    spreadFrames = masterFrameComparison.IsComparable ? (long?)masterFrameComparison.SpreadFrames : null,
+                    spreadMilliseconds = masterFrameComparison.IsComparable ? (double?)masterFrameComparison.SpreadMilliseconds : null,
+                    timestampSpreadMilliseconds = masterFrameComparison.TimestampSpreadMilliseconds,
+                    maxAllowedTimestampSpreadMilliseconds = 50.0,
+                    interpretation = "render/source-consumption position only; includes configured per-output queue delay and is not acoustic speaker skew"
+                },
                 outputs
             };
             diagnosticsWriter.WriteLine(JsonSerializer.Serialize(record));
