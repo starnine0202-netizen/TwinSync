@@ -130,9 +130,12 @@ internal sealed class AudioRoute : IDisposable
             {
                 endpointClockMonitor.Reset();
                 long timestampTicks = Stopwatch.GetTimestamp();
+                latestEndpointClockDrift = new DriftEstimate(
+                    false, 0, 0, 0, "endpoint clock unavailable");
+                latestEndpointClockDriftTicks = timestampTicks;
                 Volatile.Write(ref latestEndpointClockSample, new EndpointClockSample(
                     false, 0, 0, timestampTicks,
-                    new DriftEstimate(false, 0, 0, 0, "endpoint clock unavailable"),
+                    latestEndpointClockDrift,
                     "endpoint clock unavailable: " + ex.GetType().Name));
                 UpdateClockCorrection(timestampTicks);
             }
@@ -222,12 +225,10 @@ internal sealed class AudioRoute : IDisposable
         Interlocked.Exchange(ref latestCaptureTimestampTicks, captureTimestampTicks);
         lock (captureClockGate)
         {
-            var estimate = captureClockMonitor.Observe(firstMasterFrame, captureTimestampTicks);
-            if (estimate.IsValid)
-            {
-                latestCaptureClockDrift = estimate;
-                latestCaptureClockDriftTicks = captureTimestampTicks;
-            }
+            // Invalid/reset/collecting samples must invalidate the previous estimate
+            // immediately; otherwise a stale correction could survive a clock reset.
+            latestCaptureClockDrift = captureClockMonitor.Observe(firstMasterFrame, captureTimestampTicks);
+            latestCaptureClockDriftTicks = captureTimestampTicks;
         }
         Interlocked.Increment(ref capturePacketsReceived);
     }
