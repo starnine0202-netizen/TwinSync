@@ -292,6 +292,8 @@ public partial class MainWindow : Window
                 vm.UpdateAutoQueue(route.EffectiveBufferMs,
                     route.AutoQueueEnabled ? "manual base changed · recalibrating" : "manual mode");
             }
+            if (e.PropertyName == nameof(OutputDeviceViewModel.DriftCorrection))
+                UpdateAutoSyncToggleUi();
             ScheduleProfileSave();
         }
     }
@@ -470,9 +472,11 @@ public partial class MainWindow : Window
         else
         {
             autoSyncTimer.Stop();
-            AutoSyncToggleButton.Content = autoResyncEnabled
-                ? "Auto Re-Sync: ON · when routing"
-                : "Auto Re-Sync: OFF";
+            AutoSyncToggleButton.Content = !autoResyncEnabled
+                ? "Auto Re-Sync: OFF"
+                : routingActive
+                    ? "Auto Re-Sync: ON · no eligible outputs"
+                    : "Auto Re-Sync: ON · when routing";
             AutoSyncStatusText.Text = !autoResyncEnabled
                 ? "Automatic re-sync paused · audio routing continues without interruption."
                 : routingActive
