@@ -94,6 +94,8 @@ public partial class MainWindow
                 var route = pair.Value;
                 var vm = outputDevices.FirstOrDefault(item => item.DeviceId == pair.Key);
                 var endpointClock = route.LatestEndpointClockSample;
+                var captureClockDrift = route.CaptureClockDrift;
+                var endpointClockDrift = route.EndpointClockDrift;
                 return new
                 {
                     deviceId = pair.Key,
@@ -105,6 +107,23 @@ public partial class MainWindow
                     manualBufferMs = vm?.BufferMs,
                     driftCorrectionEnabled = route.DriftCorrection,
                     trimPpm = route.DriftCorrectionPpm,
+                    appliedClockCorrectionPpm = route.AppliedClockCorrectionPpm,
+                    captureClock = new
+                    {
+                        status = captureClockDrift.Status,
+                        isValid = captureClockDrift.IsValid,
+                        driftPpm = captureClockDrift.DriftPpm,
+                        confidence = captureClockDrift.Confidence,
+                        windowMilliseconds = captureClockDrift.WindowMilliseconds
+                    },
+                    endpointClockEstimate = new
+                    {
+                        status = endpointClockDrift.Status,
+                        isValid = endpointClockDrift.IsValid,
+                        driftPpm = endpointClockDrift.DriftPpm,
+                        confidence = endpointClockDrift.Confidence,
+                        windowMilliseconds = endpointClockDrift.WindowMilliseconds
+                    },
                     autoQueueEnabled = route.AutoQueueEnabled,
                     underrunMs = route.UnderrunMilliseconds,
                     volumePercent = route.VolumePercent,

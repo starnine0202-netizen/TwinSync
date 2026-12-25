@@ -1,6 +1,6 @@
 # Experimental Audio Engine (Phase 2)
 
-This namespace remains isolated from correction and resampling decisions. The production route is still the fallback and no experimental drift estimate is applied to its playback ratio.
+The namespace now supplies a bounded clock-rate estimate to the production route. The production resampling ratio is adjusted only when both capture-packet and WASAPI endpoint clocks have fresh, plausible measurements; queue occupancy is not treated as a clock-rate measurement. This first integration is deliberately conservative and requires hardware validation.
 
 ## Phase 1 primitives
 
@@ -17,7 +17,8 @@ This namespace remains isolated from correction and resampling decisions. The pr
 - A 500 ms background timer samples `WasapiOut.GetPosition()`; the WPF diagnostics timer only reads the cached result. Endpoint COM calls are kept off both the dispatcher and the real-time render callback.
 - In NAudio 2.2.1, `WasapiOut.GetPosition()` is based on `IAudioClock` and uses an internally QPC-adjusted position. NAudio converts the clock position into bytes using `OutputWaveFormat`; in shared mode this is the provider stream format and Windows may convert it to the endpoint mix format.
 - The reported playback-position bytes are converted back to frames using that mapped stream format, then compared with Stopwatch elapsed time by `EndpointClockMonitor`.
-- Endpoint samples are diagnostic only. They do not feed the existing PI queue servo or the experimental correction controller.
+- Capture packet frame-rate and WASAPI endpoint frame-rate estimates are compared. Their differential is passed through `DriftCorrectionController` (confidence gate, +/-500 ppm bound, 50 ppm/s slew) and applied to the existing linear interpolation read ratio.
+- Queue occupancy no longer drives the clock-rate PI controller. Queue depth remains an input to Auto Queue and the separately requested soft-sync pulse; that pulse is also constrained by the final +/-500 ppm output bound.
 
 ## Important limits
 
@@ -25,7 +26,7 @@ This namespace remains isolated from correction and resampling decisions. The pr
 - The capture callback timestamp describes packet delivery to the application, not the physical ADC capture instant.
 - Queue frames dequeued from the ring and playback-position frames reported through WASAPI are deliberately logged as separate counters.
 - The sample is not speaker acoustic presentation time. Driver buffering, Bluetooth codecs, DSP, amplifier and transducer latency are not measured.
-- No experimental correction, new resampler, WASAPI restart, queue clear, or production audio-path replacement is enabled in this phase.
+- This integration does not add a new resampler, restart WASAPI, clear queues, or replace the production audio path.
 - No acoustic synchronization claim is made. Physical end-to-end measurement is still required.
 
 

@@ -52,6 +52,52 @@ public sealed class ExperimentalAudioEngineTests
     }
 
     [Fact]
+    public void CaptureClockMonitor_UsesMasterFramesAndMonotonicPacketTime()
+    {
+        const long frequency = 10_000_000;
+        var monitor = new CaptureClockMonitor(48_000, frequency, minimumWindowSeconds: 2.0);
+
+        var baseline = monitor.Observe(0, 1);
+        Assert.False(baseline.IsValid);
+        Assert.Equal("establishing capture clock baseline", baseline.Status);
+
+        var measured = monitor.Observe(96_096, frequency * 2 + 1);
+        Assert.True(measured.IsValid);
+        Assert.Equal(1_000, measured.DriftPpm, 6);
+        Assert.Equal("capture clock measured", measured.Status);
+    }
+
+    [Fact]
+    public void CaptureClockMonitor_ResetsBaselineWhenFrameTimelineMovesBackwards()
+    {
+        const long frequency = 10_000_000;
+        var monitor = new CaptureClockMonitor(48_000, frequency, minimumWindowSeconds: 2.0);
+
+        monitor.Observe(96_000, frequency * 2);
+        var reset = monitor.Observe(0, frequency * 3);
+
+        Assert.False(reset.IsValid);
+        Assert.Equal("capture frame or timestamp reset", reset.Status);
+
+        var baseline = monitor.Observe(48_000, frequency * 4);
+        Assert.False(baseline.IsValid);
+        Assert.Equal("collecting capture measurements", baseline.Status);
+    }
+
+    [Fact]
+    public void CaptureClockMonitor_RejectsImplausiblePacketClock()
+    {
+        const long frequency = 10_000_000;
+        var monitor = new CaptureClockMonitor(48_000, frequency, minimumWindowSeconds: 2.0, maximumPpm: 500);
+
+        monitor.Observe(0, 1);
+        var result = monitor.Observe(96_096, frequency * 2 + 1);
+
+        Assert.False(result.IsValid);
+        Assert.Equal("capture measurement outside plausibility bounds", result.Status);
+    }
+
+    [Fact]
     public void CorrectionController_IsBoundedAndSlewLimited()
     {
         var controller = new DriftCorrectionController(maxCorrectionPpm: 300, maxSlewPpmPerSecond: 50);
