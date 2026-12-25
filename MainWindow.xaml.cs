@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private long latestCapturePacketFirstFrame = -1;
     private long latestCapturePacketTimestampTicks;
     private bool sessionFaulted;
+    private bool captureFaultHandling;
     private bool applyingCaptureSettings;
     private bool pendingCaptureAdjustment;
     private bool autoResyncEnabled = true;
@@ -478,8 +479,24 @@ public partial class MainWindow : Window
 
     private void Capture_RecordingStopped(object? sender, StoppedEventArgs e)
     {
-        if (e.Exception != null)
-            Dispatcher.BeginInvoke(new Action(() => StatusText.Text = "Capture stopped: " + e.Exception.Message));
+        if (e.Exception == null) return;
+
+        // Capture is shared by every output. Once it fails there is no valid
+        // source stream to fan out, so end the session instead of leaving the
+        // render routes to drain their queues and appear active without audio.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (captureFaultHandling || sessionClock == null ||
+                !ReferenceEquals(sender, capture))
+                return;
+
+            captureFaultHandling = true;
+            sessionFaulted = true;
+            StatusText.Text = "Capture failed; stopping audio routing: " + e.Exception.Message;
+            HealthText.Text = "Capture source unavailable · all output routes are being stopped safely.";
+            StopRouting();
+            captureFaultHandling = false;
+        }));
     }
 
     private void Route_Faulted(string message)
