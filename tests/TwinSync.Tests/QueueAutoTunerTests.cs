@@ -138,7 +138,7 @@ public sealed class QueueAutoTunerTests
 
         Assert.False(update.Changed);
         Assert.Equal(CurrentBufferMs, update.BufferMs);
-        Assert.Contains("input overflow 120 frames", update.Status);
+        Assert.Contains("input overflow 480 frames", update.Status);
     }
 
     [Fact]
