@@ -201,15 +201,16 @@ internal sealed class AudioRoute : IDisposable
         provider.ResetWindowMetrics();
     }
 
-    public string UpdateAutoQueue()
+    public QueueAutoUpdate UpdateAutoQueue()
     {
-        if (!autoQueueEnabled) return "manual control";
+        if (!autoQueueEnabled)
+            return new QueueAutoUpdate(false, provider.BufferMs, "manual control");
         var metrics = provider.TakeWindowMetrics();
         var update = autoQueueTuner.Observe(
             metrics, provider.BufferMs, DelayMs, provider.SampleRate);
         if (update.Changed)
             provider.BufferMs = update.BufferMs;
-        return update.Status;
+        return update;
     }
 
     public void Write(byte[] data, int count) { if (!disposed) provider.Write(data, 0, count); }
