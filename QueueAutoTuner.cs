@@ -10,7 +10,10 @@ internal readonly record struct QueueWindowMetrics(
     long QueueFramesTotal,
     long QueueSamples,
     long QueueMinFrames,
-    long QueueMaxFrames);
+    long QueueMaxFrames,
+    long EmptyQueueFrames = 0,
+    long PreRollWaitFrames = 0,
+    long InputOverflowFrames = 0);
 
 internal readonly record struct QueueAutoUpdate(
     bool Changed,
@@ -30,6 +33,8 @@ internal sealed class QueueAutoTuner
     private long inputFrames;
     private long requestedFrames;
     private long emptyFrames;
+    private long preRollWaitFrames;
+    private long inputOverflowFrames;
     private long queueFramesTotal;
     private long queueSamples;
     private long queueMinFrames = long.MaxValue;
@@ -45,6 +50,8 @@ internal sealed class QueueAutoTuner
         inputFrames = 0;
         requestedFrames = 0;
         emptyFrames = 0;
+        preRollWaitFrames = 0;
+        inputOverflowFrames = 0;
         queueFramesTotal = 0;
         queueSamples = 0;
         queueMinFrames = long.MaxValue;
@@ -64,7 +71,9 @@ internal sealed class QueueAutoTuner
     {
         inputFrames += metrics.InputFrames;
         requestedFrames += metrics.RequestedFrames;
-        emptyFrames += metrics.StarvedFrames;
+        emptyFrames += metrics.EmptyQueueFrames;
+        preRollWaitFrames += metrics.PreRollWaitFrames;
+        inputOverflowFrames += metrics.InputOverflowFrames;
         queueFramesTotal += metrics.QueueFramesTotal;
         queueSamples += metrics.QueueSamples;
 
@@ -81,6 +90,9 @@ internal sealed class QueueAutoTuner
         long windowInput = inputFrames;
         long windowRequested = requestedFrames;
         long windowEmpty = emptyFrames;
+        long windowPreRollWait = preRollWaitFrames;
+        long windowOverflow = inputOverflowFrames;
+        long windowSilence = windowEmpty + windowPreRollWait;
         long measuredSamples = queueSamples;
         long measuredTotal = queueFramesTotal;
         long measuredMin = queueMinFrames;
@@ -90,6 +102,8 @@ internal sealed class QueueAutoTuner
         inputFrames = 0;
         requestedFrames = 0;
         emptyFrames = 0;
+        preRollWaitFrames = 0;
+        inputOverflowFrames = 0;
         queueFramesTotal = 0;
         queueSamples = 0;
         queueMinFrames = long.MaxValue;
@@ -136,7 +150,7 @@ internal sealed class QueueAutoTuner
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
-        double emptyRatio = (double)windowEmpty / windowRequested;
+        double emptyRatio = (double)windowSilence / windowRequested;
         int targetQueue = delayMs + currentBufferMs;
         int reserveTolerance = Math.Max(10, currentBufferMs / 3);
         int queueSpread = peakQueue - minimumQueue;
@@ -145,7 +159,7 @@ internal sealed class QueueAutoTuner
         // to the measured silence duration instead of adding a fixed 15 ms.
         // This makes recovery faster after a substantial underrun while keeping
         // small transient dips conservative.
-        if (windowEmpty > 0 || minimumQueue < targetQueue - reserveTolerance)
+        if (windowSilence > 0 || minimumQueue < targetQueue - reserveTolerance)
         {
             healthyWindows = 0;
             int step;
@@ -153,6 +167,11 @@ internal sealed class QueueAutoTuner
             {
                 double gapMilliseconds = windowEmpty * 1000.0 / sampleRate;
                 step = Math.Clamp((int)Math.Ceiling(gapMilliseconds * 1.25), 15, 75);
+            }
+            else if (windowPreRollWait > 0)
+            {
+                double waitMilliseconds = windowPreRollWait * 1000.0 / sampleRate;
+                step = Math.Clamp((int)Math.Ceiling(waitMilliseconds * 0.75), 5, 25);
             }
             else
             {
@@ -164,13 +183,21 @@ internal sealed class QueueAutoTuner
             {
                 cooldownWindows = 1;
                 string recovery = windowEmpty > 0
-                    ? $"gap {windowEmpty * 1000.0 / sampleRate:F1} ms"
-                    : "queue reserve low";
-                status = $"increased +{next - currentBufferMs} ms · {recovery} · Q avg/min {averageQueue}/{minimumQueue} ms";
+                    ? $"empty queue {windowEmpty * 1000.0 / sampleRate:F1} ms"
+                    : windowPreRollWait > 0
+                        ? $"pre-roll wait {windowPreRollWait * 1000.0 / sampleRate:F1} ms"
+                        : "queue reserve low";
+                string overflow = windowOverflow > 0 ? $" · input overflow {windowOverflow} frames" : "";
+                status = $"increased +{next - currentBufferMs} ms · {recovery}{overflow} · Q avg/min {averageQueue}/{minimumQueue} ms";
                 return new QueueAutoUpdate(true, next, status);
             }
 
-            status = $"500 ms ceiling · gap {windowEmpty * 1000.0 / sampleRate:F1} ms · check source/endpoint";
+            string ceilingReason = windowEmpty > 0
+                ? $"empty queue {windowEmpty * 1000.0 / sampleRate:F1} ms"
+                : windowPreRollWait > 0
+                    ? $"pre-roll wait {windowPreRollWait * 1000.0 / sampleRate:F1} ms"
+                    : "queue reserve low";
+            status = $"500 ms ceiling · {ceilingReason} · check source/endpoint";
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
@@ -179,6 +206,13 @@ internal sealed class QueueAutoTuner
         {
             healthyWindows = 0;
             status = $"queue above target · avg {averageQueue} / target {targetQueue} ms";
+            return new QueueAutoUpdate(false, currentBufferMs, status);
+        }
+
+        if (windowOverflow > 0)
+        {
+            healthyWindows = 0;
+            status = $"input overflow {windowOverflow} frames · checking queue pressure";
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 

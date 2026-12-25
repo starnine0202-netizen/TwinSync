@@ -77,6 +77,8 @@ internal sealed class AudioRoute : IDisposable
     public bool DriftCorrection { get => provider.DriftCorrection; set => provider.DriftCorrection = value; }
     public int QueuedMilliseconds => provider.QueuedMilliseconds;
     public int UnderrunMilliseconds => provider.UnderrunMilliseconds;
+    public long EmptyQueueUnderrunFrames => provider.EmptyQueueUnderrunFrames;
+    public long PreRollWaitFrames => provider.PreRollWaitFrames;
     public int DriftCorrectionPpm => provider.DriftCorrectionPpm;
     public long InputFramesReceived => provider.InputFramesReceived;
     public long InputFramesEnqueued => provider.InputFramesEnqueued;
@@ -279,6 +281,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private bool hasPrimed;
     private bool isPrimed;
     private long totalStarvedFrames;
+    private long totalEmptyQueueFrames;
+    private long totalPreRollWaitFrames;
     private long totalInputFramesReceived;
     private long totalInputFramesEnqueued;
     private long totalOverflowFrames;
@@ -287,6 +291,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private long latestMasterFrameConsumed = -1;
     private long latestMasterFrameConsumedTimestampTicks;
     private long windowInputFrames, windowRequestedFrames, windowStarvedFrames;
+    private long windowEmptyQueueFrames, windowPreRollWaitFrames, windowInputOverflowFrames;
     private long windowQueueFramesTotal, windowQueueSamples;
     private long windowQueueMinFrames = long.MaxValue, windowQueueMaxFrames;
     private int volumePercent = 100, delayMs, bufferMs = 100, driftCorrection = 1;
@@ -309,6 +314,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
         }
     }
     public int SampleRate => sampleRate;
+    public long EmptyQueueUnderrunFrames => Interlocked.Read(ref totalEmptyQueueFrames);
+    public long PreRollWaitFrames => Interlocked.Read(ref totalPreRollWaitFrames);
     public int DriftCorrectionPpm => Volatile.Read(ref driftCorrectionPpm);
     public int ClockCorrectionPpm => Volatile.Read(ref clockCorrectionPpm);
     public void SetClockCorrectionPpm(int ppm) => Volatile.Write(ref clockCorrectionPpm, Math.Clamp(ppm, -500, 500));
@@ -338,7 +345,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 windowInputFrames, windowRequestedFrames, windowStarvedFrames, hasPrimed,
                 windowQueueFramesTotal, windowQueueSamples,
                 windowQueueMinFrames == long.MaxValue ? 0 : windowQueueMinFrames,
-                windowQueueMaxFrames);
+                windowQueueMaxFrames,
+                windowEmptyQueueFrames, windowPreRollWaitFrames, windowInputOverflowFrames);
             ResetWindowMetricsUnsafe();
             return result;
         }
@@ -383,6 +391,9 @@ internal sealed class FloatQueueProvider : IWaveProvider
         windowInputFrames = 0;
         windowRequestedFrames = 0;
         windowStarvedFrames = 0;
+        windowEmptyQueueFrames = 0;
+        windowPreRollWaitFrames = 0;
+        windowInputOverflowFrames = 0;
         windowQueueFramesTotal = 0;
         windowQueueSamples = 0;
         windowQueueMinFrames = long.MaxValue;
@@ -422,7 +433,10 @@ internal sealed class FloatQueueProvider : IWaveProvider
         }
 
         if (skippedFrames > 0)
+        {
             Interlocked.Add(ref totalOverflowFrames, skippedFrames);
+            lock (gate) windowInputOverflowFrames += skippedFrames;
+        }
 
         lock (gate)
         {
@@ -431,6 +445,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
             {
                 DropFrames(overflow);
                 Interlocked.Add(ref totalOverflowFrames, overflow);
+                windowInputOverflowFrames += overflow;
             }
 
             int firstFrames = Math.Min(incomingFrames, capacityFrames - writeFrame);
@@ -499,6 +514,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
         outputSamples.Clear();
 
         long starvedThisRead = 0;
+        long emptyQueueThisRead = 0;
+        long preRollWaitThisRead = 0;
         long sourceFramesConsumedThisRead = 0;
         long lastMasterFrameConsumedThisRead = long.MinValue;
         Interlocked.Add(ref totalOutputFramesRequested, framesRequested);
@@ -527,6 +544,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
                         if (hasPrimed)
                         {
                             windowStarvedFrames++;
+                            windowPreRollWaitFrames++;
+                            preRollWaitThisRead++;
                             starvedThisRead++;
                         }
                         continue;
@@ -545,6 +564,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
                     if (hasPrimed)
                     {
                         windowStarvedFrames++;
+                        windowEmptyQueueFrames++;
+                        emptyQueueThisRead++;
                         starvedThisRead++;
                     }
                     continue;
@@ -596,6 +617,10 @@ internal sealed class FloatQueueProvider : IWaveProvider
             }
             if (starvedThisRead > 0)
                 Interlocked.Add(ref totalStarvedFrames, starvedThisRead);
+            if (emptyQueueThisRead > 0)
+                Interlocked.Add(ref totalEmptyQueueFrames, emptyQueueThisRead);
+            if (preRollWaitThisRead > 0)
+                Interlocked.Add(ref totalPreRollWaitFrames, preRollWaitThisRead);
         }
         return count;
     }
