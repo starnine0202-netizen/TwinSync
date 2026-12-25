@@ -26,4 +26,4 @@ dotnet build -c Release
 - Gap detection uses block RMS and may classify low-level background audio as silence; tune threshold/minimum duration in `AudioGapDetector` if needed.
 - Test tone is injected into active routes; start routing first.
 - Windows remains responsible for Bluetooth pairing.
-- Source changes have not been compiled or tested on Windows hardware in this environment. Treat this as an engineering preview until the Windows build workflow passes and latency behavior is checked with the actual Bluetooth devices.
+- The Windows CI build passed for the implementation branch. Actual playback, Bluetooth latency, and long-session queue behavior still need validation with the intended Windows hardware.
