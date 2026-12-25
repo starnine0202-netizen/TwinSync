@@ -398,8 +398,8 @@ public partial class MainWindow : Window
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
             if (autoResyncEnabled) autoSyncTimer.Start();
-            reconnectTimer.Start();
             else autoSyncTimer.Stop();
+            reconnectTimer.Start();
             AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
             StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
             HealthText.Text = "One shared capture stream · independent per-device queues and settings.";
