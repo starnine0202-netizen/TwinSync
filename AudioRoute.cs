@@ -95,6 +95,14 @@ internal sealed class AudioRoute : IDisposable
     public EndpointClockSample? LatestEndpointClockSample =>
         Volatile.Read(ref latestEndpointClockSample);
 
+    public DriftEstimate CaptureClockDrift
+    {
+        get { lock (captureClockGate) return latestCaptureClockDrift; }
+    }
+
+    public DriftEstimate EndpointClockDrift => latestEndpointClockDrift;
+    public int AppliedClockCorrectionPpm => provider.ClockCorrectionPpm;
+
     private void EndpointClockTimer_Tick(object? state)
     {
         lock (endpointClockGate)
@@ -300,6 +308,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
     }
     public int SampleRate => sampleRate;
     public int DriftCorrectionPpm => Volatile.Read(ref driftCorrectionPpm);
+    public int ClockCorrectionPpm => Volatile.Read(ref clockCorrectionPpm);
     public void SetClockCorrectionPpm(int ppm) => Volatile.Write(ref clockCorrectionPpm, Math.Clamp(ppm, -500, 500));
     public long InputFramesReceived => Interlocked.Read(ref totalInputFramesReceived);
     public long InputFramesEnqueued => Interlocked.Read(ref totalInputFramesEnqueued);
