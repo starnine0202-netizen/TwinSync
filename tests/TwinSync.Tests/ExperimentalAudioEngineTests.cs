@@ -68,6 +68,23 @@ public sealed class ExperimentalAudioEngineTests
     }
 
     [Fact]
+    public void CaptureClockMonitor_ResetsBaselineWhenFrameTimelineMovesBackwards()
+    {
+        const long frequency = 10_000_000;
+        var monitor = new CaptureClockMonitor(48_000, frequency, minimumWindowSeconds: 2.0);
+
+        monitor.Observe(96_000, frequency * 2);
+        var reset = monitor.Observe(0, frequency * 3);
+
+        Assert.False(reset.IsValid);
+        Assert.Equal("capture frame or timestamp reset", reset.Status);
+
+        var baseline = monitor.Observe(48_000, frequency * 4);
+        Assert.False(baseline.IsValid);
+        Assert.Equal("collecting capture measurements", baseline.Status);
+    }
+
+    [Fact]
     public void CaptureClockMonitor_RejectsImplausiblePacketClock()
     {
         const long frequency = 10_000_000;
