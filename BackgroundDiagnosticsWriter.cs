@@ -74,6 +74,5 @@ internal sealed class BackgroundDiagnosticsWriter : IDisposable
         queue.CompleteAdding();
         if (Thread.CurrentThread != worker)
             worker.Join(TimeSpan.FromMilliseconds(1500));
-        queue.Dispose();
     }
 }
