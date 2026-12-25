@@ -73,6 +73,6 @@ internal sealed class BackgroundDiagnosticsWriter : IDisposable
         if (Interlocked.Exchange(ref completed, 1) != 0) return;
         queue.CompleteAdding();
         if (Thread.CurrentThread != worker)
-            worker.Join(TimeSpan.FromMilliseconds(1500));
+            worker.Join(TimeSpan.FromMilliseconds(250));
     }
 }
