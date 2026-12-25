@@ -30,11 +30,13 @@ internal sealed class AudioRoute : IDisposable
     private long latestCaptureTimestampTicks;
     private long capturePacketsReceived;
     private bool autoQueueEnabled;
-    private bool disposed;
+    private int disposed;
+    private int faulted;
 
     public string DeviceId { get; }
     public string DeviceName { get; }
-    public event Action<string>? Faulted;
+    public event Action<AudioRoute, string>? Faulted;
+    public bool IsFaulted => Volatile.Read(ref faulted) != 0;
 
     public AudioRoute(MMDevice device, WaveFormat sourceFormat)
     {
@@ -65,7 +67,13 @@ internal sealed class AudioRoute : IDisposable
 
     private void Output_PlaybackStopped(object? sender, StoppedEventArgs e)
     {
-        if (e.Exception != null) Faulted?.Invoke(DeviceName + ": " + e.Exception.Message);
+        // Dispose marks the route before Stop(); any other stop is unexpected,
+        // even when the backend does not attach an exception to the notification.
+        if (Volatile.Read(ref disposed) != 0 || Interlocked.Exchange(ref faulted, 1) != 0)
+            return;
+
+        string reason = e.Exception?.Message ?? "WASAPI playback stopped unexpectedly";
+        Faulted?.Invoke(this, DeviceName + ": " + reason);
     }
 
     public int VolumePercent { get => provider.VolumePercent; set => provider.VolumePercent = Math.Clamp(value, 0, 100); }
@@ -109,7 +117,7 @@ internal sealed class AudioRoute : IDisposable
     {
         lock (endpointClockGate)
         {
-            if (disposed) return;
+            if (Volatile.Read(ref disposed) != 0) return;
 
             try
             {
@@ -215,11 +223,15 @@ internal sealed class AudioRoute : IDisposable
         return update;
     }
 
-    public void Write(byte[] data, int count) { if (!disposed) provider.Write(data, 0, count); }
+    public void Write(byte[] data, int count)
+    {
+        if (Volatile.Read(ref disposed) == 0 && !IsFaulted)
+            provider.Write(data, 0, count);
+    }
 
     public void Write(byte[] data, int count, long firstMasterFrame, long captureTimestampTicks)
     {
-        if (disposed) return;
+        if (Volatile.Read(ref disposed) != 0 || IsFaulted) return;
         provider.Write(data, 0, count, firstMasterFrame);
 
         int frames = count / provider.WaveFormat.BlockAlign;
@@ -242,8 +254,7 @@ internal sealed class AudioRoute : IDisposable
     {
         lock (endpointClockGate)
         {
-            if (disposed) return;
-            disposed = true;
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             endpointClockTimer.Change(Timeout.Infinite, Timeout.Infinite);
             endpointClockTimer.Dispose();
             try { output.Stop(); } catch { }
