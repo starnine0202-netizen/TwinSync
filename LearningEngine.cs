@@ -455,11 +455,6 @@ internal sealed class LearningEngine
         public long TotalQueueMilliseconds { get; set; }
         public long TotalTargetQueueMilliseconds { get; set; }
         public int QueueSamples { get; set; }
-        public double CaptureDriftPpm { get; set; }
-        public double EndpointDriftPpm { get; set; }
-        public int AppliedCorrectionPpm { get; set; }
-        public double ClockConfidence { get; set; }
-        public double MasterFrameSkewMs { get; set; }
         public int MinQueueMs { get; set; }
         public int PeakQueueMs { get; set; }
     }
@@ -522,6 +517,11 @@ internal sealed class LearningEngine
         public int QueueMinMs { get; set; }
         public int QueuePeakMs { get; set; }
         public int QueueSamples { get; set; }
+        public double CaptureDriftPpm { get; set; }
+        public double EndpointDriftPpm { get; set; }
+        public int AppliedCorrectionPpm { get; set; }
+        public double ClockConfidence { get; set; }
+        public double MasterFrameSkewMs { get; set; }
         public int CaptureGainPercent { get; set; } = 100;
         public int CaptureBufferMs { get; set; } = 100;
         public int TargetQueueMs { get; set; }
