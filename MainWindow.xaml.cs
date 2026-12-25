@@ -23,7 +23,7 @@ public partial class MainWindow : Window
     private readonly List<MMDevice> devices = new();
     private readonly Dictionary<string, OutputProfile> profiles = new();
     private readonly Dictionary<string, CaptureSourceProfile> captureProfiles = new();
-    private readonly Dictionary<string, AudioRoute> routes = new();
+    private readonly RouteRegistry<AudioRoute> routes = new();
     private readonly HashSet<string> pendingLearningDevices = new();
     private readonly ObservableCollection<OutputDeviceViewModel> outputDevices = new();
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -364,8 +364,12 @@ public partial class MainWindow : Window
                 route.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
                 vm.UpdateAutoQueue(route.EffectiveBufferMs,
                     vm.AutoQueueEnabled ? "warming up" : "manual mode");
+                if (!routes.TryAdd(vm.DeviceId, route))
+                {
+                    route.Dispose();
+                    throw new InvalidOperationException($"An audio route already exists for {vm.Name}.");
+                }
                 route.Start();
-                routes.Add(vm.DeviceId, route);
                 vm.SetRoutingState(true);
                 vm.Observation.Reset();
             }
@@ -410,7 +414,7 @@ public partial class MainWindow : Window
 
         int eligible = 0;
         int adjusted = 0;
-        foreach (var route in routes.Values)
+        foreach (var route in routes.Snapshot().Select(pair => pair.Value))
         {
             if (!route.DriftCorrection) continue;
             eligible++;
@@ -473,8 +477,8 @@ public partial class MainWindow : Window
                 samples[i] *= gain;
         }
 
-        foreach (var route in routes.Values)
-            route.Write(e.Buffer, e.BytesRecorded, firstMasterFrame, packetTimestampTicks);
+        foreach (var pair in routes.Snapshot())
+            pair.Value.Write(e.Buffer, e.BytesRecorded, firstMasterFrame, packetTimestampTicks);
     }
 
     private void Capture_RecordingStopped(object? sender, StoppedEventArgs e)
@@ -499,18 +503,39 @@ public partial class MainWindow : Window
         }));
     }
 
-    private void Route_Faulted(string message)
+    private void Route_Faulted(AudioRoute failedRoute, string message)
     {
+        // The WASAPI callback may run on a render thread. Mutate the registry and
+        // dispose the client only on the WPF dispatcher, never during capture fan-out.
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            if (sessionClock == null ||
+                !routes.TryRemove(failedRoute.DeviceId, failedRoute, out var removed) || removed == null)
+                return;
+
             sessionFaulted = true;
-            HealthText.Text = "Output fault: " + message + ". Other outputs remain active.";
-            if (capture != null) CaptureSourceStatusText.Text = "CAPTURING · one or more output routes reported a fault.";
+            removed.Faulted -= Route_Faulted;
+            removed.Dispose();
+            outputDevices.FirstOrDefault(d => d.DeviceId == removed.DeviceId)?.SetRoutingState(false);
+
+            if (routes.Count == 0)
+            {
+                StatusText.Text = "All output routes failed. Stopping the shared capture session. " + message;
+                HealthText.Text = "No healthy output routes remain · stopping safely.";
+                StopRouting();
+                return;
+            }
+
+            StatusText.Text = $"Output disconnected: {removed.DeviceName}. Remaining outputs continue.";
+            HealthText.Text = "One output route was isolated · " + message + $" · {routes.Count} output(s) still active.";
+            if (capture != null)
+                CaptureSourceStatusText.Text = "CAPTURING · one failed output isolated; other routes remain active.";
         }));
     }
 
     private void StopRouting()
     {
+        var routeSnapshot = routes.Snapshot();
         autoSyncTimer.Stop();
         meterTimer.Stop();
         profileSaveTimer.Stop();
@@ -523,7 +548,7 @@ public partial class MainWindow : Window
             double seconds = sessionClock.Elapsed.TotalSeconds;
             var routeObservations = new List<QueueObservation>();
             bool allRoutesStable = !sessionFaulted;
-            foreach (var pair in routes)
+            foreach (var pair in routes.Snapshot())
             {
                 var vm = outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key);
                 if (vm == null) continue;
@@ -544,8 +569,8 @@ public partial class MainWindow : Window
                 int queueMin = routeObservations.Where(q => q.Count > 0).Select(q => q.MinMs).DefaultIfEmpty(0).Min();
                 int queuePeak = routeObservations.Select(q => q.MaxMs).DefaultIfEmpty(0).Max();
                 int queueSamples = (int)Math.Round(routeObservations.Average(q => q.Count));
-                int targetQueue = routes.Values.Any()
-                    ? (int)Math.Round(routes.Values.Average(r => r.DelayMs + r.BufferMs))
+                int targetQueue = routeSnapshot.Length > 0
+                    ? (int)Math.Round(routeSnapshot.Average(pair => pair.Value.DelayMs + pair.Value.BufferMs))
                     : 0;
                 learner.RecordCaptureSession(activeCaptureSourceId, activeCaptureSourceName,
                     Volatile.Read(ref captureGainPercent), activeCaptureBufferMs, seconds,
@@ -567,7 +592,7 @@ public partial class MainWindow : Window
             capture = null;
         }
         foreach (var vm in outputDevices) vm.SetRoutingState(false);
-        foreach (var pair in routes.ToArray())
+        foreach (var pair in routeSnapshot)
         {
             pair.Value.Faulted -= Route_Faulted;
             pair.Value.Dispose();
@@ -622,7 +647,7 @@ public partial class MainWindow : Window
 
     private void UpdateQueueStatus()
     {
-        foreach (var pair in routes)
+        foreach (var pair in routes.Snapshot())
         {
             var vm = outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key);
             if (vm == null) continue;
@@ -673,8 +698,9 @@ public partial class MainWindow : Window
             StatusText.Text = "Start routing first, then run the test tone.";
             return;
         }
-        foreach (var route in routes.Values) route.PlayTestTone();
-        StatusText.Text = $"Queued a short test tone on {routes.Count} selected output(s).";
+        var activeRoutes = routes.Snapshot();
+        foreach (var pair in activeRoutes) pair.Value.PlayTestTone();
+        StatusText.Text = $"Queued a short test tone on {activeRoutes.Length} selected output(s).";
     }
 
     private void ApplyLearned_Click(object sender, RoutedEventArgs e)
