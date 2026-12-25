@@ -142,7 +142,11 @@ internal sealed class LearningEngine
             candidate.TotalAbsCaptureDriftPpm += Math.Abs(captureDriftPpm) * confidenceWeight;
             candidate.TotalAbsEndpointDriftPpm += Math.Abs(endpointDriftPpm) * confidenceWeight;
             candidate.TotalAbsAppliedCorrectionPpm += Math.Abs(appliedCorrectionPpm) * confidenceWeight;
-            if (masterFrameSkewValid)\n            {\n                candidate.TotalMasterFrameSkewMs += Math.Max(0, masterFrameSkewMs) * confidenceWeight;\n                candidate.MasterFrameSkewConfidenceWeight += confidenceWeight;\n            }
+            if (masterFrameSkewValid)
+            {
+                candidate.TotalMasterFrameSkewMs += Math.Max(0, masterFrameSkewMs) * confidenceWeight;
+                candidate.MasterFrameSkewConfidenceWeight += confidenceWeight;
+            }
             candidate.ClockConfidenceWeight += confidenceWeight;
             candidate.ClockSamples++;
         }
@@ -280,7 +284,9 @@ internal sealed class LearningEngine
                     double captureDrift = x.TotalAbsCaptureDriftPpm / x.ClockConfidenceWeight;
                     double endpointDrift = x.TotalAbsEndpointDriftPpm / x.ClockConfidenceWeight;
                     double correction = x.TotalAbsAppliedCorrectionPpm / x.ClockConfidenceWeight;
-                    double skewMs = x.MasterFrameSkewConfidenceWeight > 0\n                        ? x.TotalMasterFrameSkewMs / x.MasterFrameSkewConfidenceWeight\n                        : 0;
+                    double skewMs = x.MasterFrameSkewConfidenceWeight > 0
+                        ? x.TotalMasterFrameSkewMs / x.MasterFrameSkewConfidenceWeight
+                        : 0;
                     // Clock telemetry is a ranking signal only; it never changes live correction.
                     queuePenalty += Math.Min(25, captureDrift * 0.015)
                         + Math.Min(25, endpointDrift * 0.015)
@@ -481,7 +487,8 @@ internal sealed class LearningEngine
         public double TotalAbsAppliedCorrectionPpm { get; set; }
         public double TotalMasterFrameSkewMs { get; set; }
         public int ClockSamples { get; set; }
-        public double ClockConfidenceWeight { get; set; }\n        public double MasterFrameSkewConfidenceWeight { get; set; }
+        public double ClockConfidenceWeight { get; set; }
+        public double MasterFrameSkewConfidenceWeight { get; set; }
         public int EffectiveBufferSamples { get; set; }
         public int Sessions { get; set; }
         public int StableSessions { get; set; }
@@ -524,7 +531,8 @@ internal sealed class LearningEngine
         public double EndpointDriftPpm { get; set; }
         public int AppliedCorrectionPpm { get; set; }
         public double ClockConfidence { get; set; }
-        public double MasterFrameSkewMs { get; set; }\n        public bool MasterFrameSkewValid { get; set; }
+        public double MasterFrameSkewMs { get; set; }
+        public bool MasterFrameSkewValid { get; set; }
         public int CaptureGainPercent { get; set; } = 100;
         public int CaptureBufferMs { get; set; } = 100;
         public int TargetQueueMs { get; set; }
