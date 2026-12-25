@@ -75,7 +75,7 @@ public partial class MainWindow
 
             var source = SourceBox.SelectedItem as NAudio.CoreAudioApi.MMDevice;
             var wave = capture?.WaveFormat;
-            var masterFramePositions = routes.Select(pair =>
+            var masterFramePositions = routes.Snapshot().Select(pair =>
             {
                 var route = pair.Value;
                 return new MasterFramePosition(
@@ -89,7 +89,7 @@ public partial class MainWindow
                 timestampFrequency: Stopwatch.Frequency,
                 comparisonTimestampTicks: Stopwatch.GetTimestamp(),
                 maximumSampleAgeMilliseconds: 500);
-            var outputs = routes.Select(pair =>
+            var outputs = routes.Snapshot().Select(pair =>
             {
                 var route = pair.Value;
                 var vm = outputDevices.FirstOrDefault(item => item.DeviceId == pair.Key);
