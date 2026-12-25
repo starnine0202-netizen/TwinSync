@@ -12,6 +12,7 @@ internal sealed class OutputDeviceItem : INotifyPropertyChanged
     private int delayMs;
     private int bufferMs;
     private bool driftCorrection;
+    private bool queueTrimEnabled;
     private int queueMilliseconds;
 
     public MMDevice Device { get; }
@@ -68,6 +69,12 @@ internal sealed class OutputDeviceItem : INotifyPropertyChanged
         set => Set(ref driftCorrection, value);
     }
 
+    public bool QueueTrimEnabled
+    {
+        get => queueTrimEnabled;
+        set => Set(ref queueTrimEnabled, value);
+    }
+
     public int QueueMilliseconds
     {
         get => queueMilliseconds;
@@ -89,6 +96,7 @@ internal sealed class OutputDeviceItem : INotifyPropertyChanged
         delayMs = profile.DelayMs;
         bufferMs = profile.BufferMs;
         driftCorrection = profile.DriftCorrection;
+        queueTrimEnabled = profile.QueueTrimEnabled;
     }
 
     public OutputProfile ToProfile() => new()
@@ -96,7 +104,8 @@ internal sealed class OutputDeviceItem : INotifyPropertyChanged
         Volume = Volume,
         DelayMs = DelayMs,
         BufferMs = BufferMs,
-        DriftCorrection = DriftCorrection
+        DriftCorrection = DriftCorrection,
+        QueueTrimEnabled = QueueTrimEnabled
     };
 
     public void ApplyProfile(OutputProfile profile)
@@ -105,6 +114,7 @@ internal sealed class OutputDeviceItem : INotifyPropertyChanged
         DelayMs = profile.DelayMs;
         BufferMs = profile.BufferMs;
         DriftCorrection = profile.DriftCorrection;
+        QueueTrimEnabled = profile.QueueTrimEnabled;
     }
 
     public void ResetQueue()
