@@ -15,6 +15,14 @@ internal sealed class AudioRoute : IDisposable
     private readonly WaveFormat positionWaveFormat;
     private readonly QueueAutoTuner autoQueueTuner = new();
     private readonly EndpointClockMonitor endpointClockMonitor;
+    private readonly CaptureClockMonitor captureClockMonitor;
+    private readonly DriftCorrectionController clockCorrectionController = new(500, 50);
+    private readonly object captureClockGate = new();
+    private DriftEstimate latestCaptureClockDrift = new(false, 0, 0, 0, "waiting for capture clock");
+    private long latestCaptureClockDriftTicks;
+    private DriftEstimate latestEndpointClockDrift = new(false, 0, 0, 0, "waiting for endpoint clock");
+    private long latestEndpointClockDriftTicks;
+    private long lastCorrectionUpdateTicks;
     private readonly object endpointClockGate = new();
     private readonly Timer endpointClockTimer;
     private EndpointClockSample? latestEndpointClockSample;
@@ -48,6 +56,9 @@ internal sealed class AudioRoute : IDisposable
             positionWaveFormat.SampleRate,
             positionWaveFormat.BlockAlign,
             Stopwatch.Frequency);
+        captureClockMonitor = new CaptureClockMonitor(
+            sourceFormat.SampleRate, Stopwatch.Frequency,
+            minimumWindowSeconds: 2.0, maximumPpm: 2_000, filterAlpha: 0.1);
         endpointClockTimer = new Timer(
             EndpointClockTimer_Tick, null, Timeout.Infinite, Timeout.Infinite);
     }
@@ -80,10 +91,7 @@ internal sealed class AudioRoute : IDisposable
     public int PositionSampleRate => positionWaveFormat.SampleRate;
     public int PositionBlockAlign => positionWaveFormat.BlockAlign;
 
-    /// <summary>
-    /// Latest background sample of WASAPI's endpoint position. The sample is
-    /// diagnostic only and is never connected to the live correction controller.
-    /// </summary>
+    /// <summary>Latest background sample of the WASAPI endpoint clock.</summary>
     public EndpointClockSample? LatestEndpointClockSample =>
         Volatile.Read(ref latestEndpointClockSample);
 
@@ -101,18 +109,59 @@ internal sealed class AudioRoute : IDisposable
                 // immediately after the call to keep monotonic time closely aligned.
                 long positionBytes = output.GetPosition();
                 long timestampTicks = Stopwatch.GetTimestamp();
-                Volatile.Write(ref latestEndpointClockSample, endpointClockMonitor.Observe(
-                    positionBytes, timestampTicks));
+                var sample = endpointClockMonitor.Observe(positionBytes, timestampTicks);
+                Volatile.Write(ref latestEndpointClockSample, sample);
+                if (sample.IsValid)
+                {
+                    latestEndpointClockDrift = sample.Drift;
+                    latestEndpointClockDriftTicks = timestampTicks;
+                }
+                UpdateClockCorrection(timestampTicks);
             }
             catch (Exception ex)
             {
                 endpointClockMonitor.Reset();
+                long timestampTicks = Stopwatch.GetTimestamp();
                 Volatile.Write(ref latestEndpointClockSample, new EndpointClockSample(
-                    false, 0, 0, Stopwatch.GetTimestamp(),
+                    false, 0, 0, timestampTicks,
                     new DriftEstimate(false, 0, 0, 0, "endpoint clock unavailable"),
                     "endpoint clock unavailable: " + ex.GetType().Name));
+                UpdateClockCorrection(timestampTicks);
             }
         }
+    }
+
+    private void UpdateClockCorrection(long timestampTicks)
+    {
+        double elapsedSeconds = lastCorrectionUpdateTicks <= 0
+            ? 0.5
+            : Math.Clamp((double)(timestampTicks - lastCorrectionUpdateTicks) / Stopwatch.Frequency, 0.05, 2.0);
+        lastCorrectionUpdateTicks = timestampTicks;
+
+        DriftEstimate captureEstimate;
+        long captureTicks;
+        lock (captureClockGate)
+        {
+            captureEstimate = latestCaptureClockDrift;
+            captureTicks = latestCaptureClockDriftTicks;
+        }
+
+        bool captureFresh = captureEstimate.IsValid && captureTicks > 0 &&
+            timestampTicks - captureTicks <= Stopwatch.Frequency * 5L;
+        bool endpointFresh = latestEndpointClockDrift.IsValid && latestEndpointClockDriftTicks > 0 &&
+            timestampTicks - latestEndpointClockDriftTicks <= Stopwatch.Frequency * 3L;
+
+        DriftEstimate correctionEstimate = captureFresh && endpointFresh
+            ? new DriftEstimate(true,
+                captureEstimate.DriftPpm - latestEndpointClockDrift.DriftPpm,
+                Math.Min(captureEstimate.Confidence, latestEndpointClockDrift.Confidence),
+                Math.Min(captureEstimate.WindowMilliseconds, latestEndpointClockDrift.WindowMilliseconds),
+                "capture minus endpoint clock")
+            : new DriftEstimate(false, 0, 0, 0, "waiting for fresh capture and endpoint clocks");
+
+        var correction = clockCorrectionController.Update(
+            correctionEstimate, elapsedSeconds, provider.DriftCorrection);
+        provider.SetClockCorrectionPpm((int)Math.Round(correction.AppliedPpm));
     }
 
     public int RequestSoftSync() => provider.RequestSoftSync();
@@ -163,6 +212,15 @@ internal sealed class AudioRoute : IDisposable
         if (frames <= 0 || firstMasterFrame < 0) return;
         Interlocked.Exchange(ref latestMasterFrameEnd, firstMasterFrame + frames);
         Interlocked.Exchange(ref latestCaptureTimestampTicks, captureTimestampTicks);
+        lock (captureClockGate)
+        {
+            var estimate = captureClockMonitor.Observe(firstMasterFrame, captureTimestampTicks);
+            if (estimate.IsValid)
+            {
+                latestCaptureClockDrift = estimate;
+                latestCaptureClockDriftTicks = captureTimestampTicks;
+            }
+        }
         Interlocked.Increment(ref capturePacketsReceived);
     }
 
@@ -186,11 +244,9 @@ internal sealed class AudioRoute : IDisposable
 internal sealed class FloatQueueProvider : IWaveProvider
 {
     private readonly object gate = new();
-    // Per-output PI clock servo for asynchronous endpoint clock matching.
-    private const double DriftProportionalGain = 0.04;
-    private const double DriftIntegralGain = 0.002;
-    private const double MaxDriftCorrection = 0.004;
-    private const double QueueErrorFilterTimeSeconds = 0.15;
+    // Clock correction is estimated from independent capture and WASAPI clocks.
+    // Queue occupancy is deliberately not interpreted as clock-rate error.
+    private const double MaxDriftCorrection = 0.0005;
     private const double SoftSyncGain = 0.08;
     private const double MaxSoftSyncCorrection = 0.0025;
     private const double SoftSyncDeadbandSeconds = 0.010;
@@ -205,9 +261,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
     private readonly int capacityFrames;
     private int readFrame, writeFrame, queuedFrames;
     private double fractionalRead;
-    private double filteredQueueErrorSeconds;
-    private double driftIntegralSeconds;
-    private bool driftFilterInitialized;
+    private int clockCorrectionPpm;
     private int driftCorrectionPpm;
     private double softSyncCorrection;
     private double softSyncTargetCorrection;
@@ -246,6 +300,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
     }
     public int SampleRate => sampleRate;
     public int DriftCorrectionPpm => Volatile.Read(ref driftCorrectionPpm);
+    public void SetClockCorrectionPpm(int ppm) => Volatile.Write(ref clockCorrectionPpm, Math.Clamp(ppm, -500, 500));
     public long InputFramesReceived => Interlocked.Read(ref totalInputFramesReceived);
     public long InputFramesEnqueued => Interlocked.Read(ref totalInputFramesEnqueued);
     public long OverflowFrames => Interlocked.Read(ref totalOverflowFrames);
@@ -475,7 +530,6 @@ internal sealed class FloatQueueProvider : IWaveProvider
                 if (queuedFrames <= 0)
                 {
                     isPrimed = false;
-                    driftFilterInitialized = false;
                     Volatile.Write(ref driftCorrectionPpm, 0);
                     if (hasPrimed)
                     {
@@ -516,8 +570,7 @@ internal sealed class FloatQueueProvider : IWaveProvider
                     if (queuedFrames == 0)
                     {
                         isPrimed = false;
-                        driftFilterInitialized = false;
-                        Volatile.Write(ref driftCorrectionPpm, 0);
+                            Volatile.Write(ref driftCorrectionPpm, 0);
                     }
                 }
             }
@@ -536,10 +589,8 @@ internal sealed class FloatQueueProvider : IWaveProvider
         return count;
     }
 
-    // Called only while holding gate. A filtered PI controller tracks the
-    // long-term clock-rate difference between this output endpoint and the
-    // shared capture stream. The integral term learns steady clock offset;
-    // anti-windup keeps the correction bounded during startup/dropouts.
+    // Called only while holding gate. Clock-rate correction comes from the
+    // independently measured capture and WASAPI clocks, never from queue depth.
     private double GetDriftCorrectionRatioUnsafe(int targetFrames, int framesRequested)
     {
         if (!isPrimed || queuedFrames <= 0)
@@ -552,42 +603,9 @@ internal sealed class FloatQueueProvider : IWaveProvider
         }
 
         double elapsedSeconds = Math.Clamp((double)framesRequested / sampleRate, 0.001, 0.1);
-        double proportional = 0;
-        double integral = 0;
-
-        if (DriftCorrection)
+        if (!DriftCorrection)
         {
-            double queueErrorSeconds = (double)(queuedFrames - targetFrames) / sampleRate;
-
-            if (!driftFilterInitialized)
-            {
-                filteredQueueErrorSeconds = queueErrorSeconds;
-                driftFilterInitialized = true;
-            }
-            else
-            {
-                double alpha = 1.0 - Math.Exp(-elapsedSeconds / QueueErrorFilterTimeSeconds);
-                filteredQueueErrorSeconds += alpha * (queueErrorSeconds - filteredQueueErrorSeconds);
-            }
-
-            proportional = DriftProportionalGain * filteredQueueErrorSeconds;
-            double candidate = proportional + DriftIntegralGain * driftIntegralSeconds;
-            bool pushingFurtherIntoLimit =
-                (candidate >= MaxDriftCorrection && filteredQueueErrorSeconds > 0) ||
-                (candidate <= -MaxDriftCorrection && filteredQueueErrorSeconds < 0);
-
-            if (!pushingFurtherIntoLimit)
-            {
-                driftIntegralSeconds += filteredQueueErrorSeconds * elapsedSeconds;
-                double maxIntegral = MaxDriftCorrection / DriftIntegralGain;
-                driftIntegralSeconds = Math.Clamp(driftIntegralSeconds, -maxIntegral, maxIntegral);
-            }
-
-            integral = DriftIntegralGain * driftIntegralSeconds;
-        }
-        else
-        {
-            ResetDriftControllerUnsafe();
+            Volatile.Write(ref clockCorrectionPpm, 0);
             softSyncCorrection = 0;
             softSyncTargetCorrection = 0;
             softSyncRemainingSeconds = 0;
@@ -602,23 +620,17 @@ internal sealed class FloatQueueProvider : IWaveProvider
             if (softSyncRemainingSeconds <= 0)
                 softSyncTargetCorrection = 0;
         }
-        double softSync = softSyncCorrection;
 
+        double clockCorrection = DriftCorrection
+            ? Volatile.Read(ref clockCorrectionPpm) / 1_000_000.0
+            : 0.0;
         double correction = Math.Clamp(
-            proportional + integral + softSync,
+            clockCorrection + softSyncCorrection,
             -MaxDriftCorrection,
             MaxDriftCorrection);
 
         Volatile.Write(ref driftCorrectionPpm, (int)Math.Round(correction * 1_000_000.0));
         return 1.0 + correction;
-    }
-
-    private void ResetDriftControllerUnsafe()
-    {
-        filteredQueueErrorSeconds = 0;
-        driftIntegralSeconds = 0;
-        driftFilterInitialized = false;
-        Volatile.Write(ref driftCorrectionPpm, 0);
     }
 
     private void DropFrames(int frames)
