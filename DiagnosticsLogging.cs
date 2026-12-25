@@ -13,7 +13,7 @@ namespace TwinSync;
 public partial class MainWindow
 {
     private readonly DispatcherTimer diagnosticsTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    private StreamWriter? diagnosticsWriter;
+    private BackgroundDiagnosticsWriter? diagnosticsWriter;
     private string? diagnosticsPath;
 
     protected override void OnInitialized(EventArgs e)
@@ -48,8 +48,7 @@ public partial class MainWindow
     {
         try
         {
-            Directory.CreateDirectory(DiagnosticsDirectory);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = DiagnosticsDirectory,
                 UseShellExecute = true
@@ -232,13 +231,13 @@ public partial class MainWindow
                 },
                 outputs
             };
-            diagnosticsWriter.WriteLine(JsonSerializer.Serialize(record));
+            diagnosticsWriter.TryWrite(JsonSerializer.Serialize(record));
         }
         catch (Exception ex)
         {
             try
             {
-                diagnosticsWriter?.WriteLine(JsonSerializer.Serialize(new
+                diagnosticsWriter?.TryWrite(JsonSerializer.Serialize(new
                 {
                     type = "diagnostics_error",
                     timestampUtc = DateTimeOffset.UtcNow,
@@ -251,15 +250,9 @@ public partial class MainWindow
 
     private void OpenDiagnosticsLog()
     {
-        Directory.CreateDirectory(DiagnosticsDirectory);
         diagnosticsPath = Path.Combine(DiagnosticsDirectory,
             "TwinSync-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jsonl");
-        diagnosticsWriter = new StreamWriter(new FileStream(diagnosticsPath,
-            FileMode.CreateNew, FileAccess.Write, FileShare.Read))
-        {
-            AutoFlush = true
-        };
-        diagnosticsWriter.WriteLine(JsonSerializer.Serialize(new
+        diagnosticsWriter = new BackgroundDiagnosticsWriter(diagnosticsPath, JsonSerializer.Serialize(new
         {
             type = "session_start",
             timestampUtc = DateTimeOffset.UtcNow,
@@ -278,7 +271,7 @@ public partial class MainWindow
         if (diagnosticsWriter == null) return;
         try
         {
-            diagnosticsWriter.WriteLine(JsonSerializer.Serialize(new
+            diagnosticsWriter.TryWrite(JsonSerializer.Serialize(new
             {
                 type = "session_end",
                 timestampUtc = DateTimeOffset.UtcNow,
