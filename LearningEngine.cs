@@ -100,7 +100,7 @@ internal sealed class LearningEngine
         });
     }
 
-    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable, int queueAverageMs, int queueMinMs, int queuePeakMs, int queueSamples, int effectiveBufferMs)
+    public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable, int queueAverageMs, int queueMinMs, int queuePeakMs, int queueSamples, int effectiveBufferMs, double captureDriftPpm = 0, double endpointDriftPpm = 0, int appliedCorrectionPpm = 0, double clockConfidence = 0, double masterFrameSkewMs = 0, bool clockTelemetryValid = false, bool masterFrameSkewValid = false)
     {
         if (!Enabled || seconds < 10) return;
 
@@ -136,6 +136,20 @@ internal sealed class LearningEngine
             candidate.StableSeconds += seconds;
         }
         candidate.LastUsedUtc = DateTime.UtcNow;
+        double confidenceWeight = clockTelemetryValid ? Math.Clamp(clockConfidence, 0, 1) : 0;
+        if (confidenceWeight > 0)
+        {
+            candidate.TotalAbsCaptureDriftPpm += Math.Abs(captureDriftPpm) * confidenceWeight;
+            candidate.TotalAbsEndpointDriftPpm += Math.Abs(endpointDriftPpm) * confidenceWeight;
+            candidate.TotalAbsAppliedCorrectionPpm += Math.Abs(appliedCorrectionPpm) * confidenceWeight;
+            if (masterFrameSkewValid)
+            {
+                candidate.TotalMasterFrameSkewMs += Math.Max(0, masterFrameSkewMs) * confidenceWeight;
+                candidate.MasterFrameSkewConfidenceWeight += confidenceWeight;
+            }
+            candidate.ClockConfidenceWeight += confidenceWeight;
+            candidate.ClockSamples++;
+        }
         if (queueSamples > 0)
         {
             candidate.TotalEffectiveBufferMilliseconds += (long)effectiveBufferMs * queueSamples;
@@ -170,7 +184,12 @@ internal sealed class LearningEngine
             QueueAverageMs = queueAverageMs,
             QueueMinMs = queueMinMs,
             QueuePeakMs = queuePeakMs,
-            QueueSamples = queueSamples
+            QueueSamples = queueSamples,
+            CaptureDriftPpm = clockTelemetryValid ? captureDriftPpm : 0,
+            EndpointDriftPpm = clockTelemetryValid ? endpointDriftPpm : 0,
+            AppliedCorrectionPpm = clockTelemetryValid ? appliedCorrectionPpm : 0,
+            ClockConfidence = clockTelemetryValid ? clockConfidence : 0,
+            MasterFrameSkewMs = masterFrameSkewValid ? masterFrameSkewMs : 0
         });
     }
 
@@ -260,6 +279,20 @@ internal sealed class LearningEngine
             .OrderByDescending(x =>
             {
                 double queuePenalty = 0;
+                if (x.ClockConfidenceWeight > 0)
+                {
+                    double captureDrift = x.TotalAbsCaptureDriftPpm / x.ClockConfidenceWeight;
+                    double endpointDrift = x.TotalAbsEndpointDriftPpm / x.ClockConfidenceWeight;
+                    double correction = x.TotalAbsAppliedCorrectionPpm / x.ClockConfidenceWeight;
+                    double skewMs = x.MasterFrameSkewConfidenceWeight > 0
+                        ? x.TotalMasterFrameSkewMs / x.MasterFrameSkewConfidenceWeight
+                        : 0;
+                    // Clock telemetry is a ranking signal only; it never changes live correction.
+                    queuePenalty += Math.Min(25, captureDrift * 0.015)
+                        + Math.Min(25, endpointDrift * 0.015)
+                        + Math.Min(15, correction * 0.01)
+                        + (x.MasterFrameSkewConfidenceWeight > 0 ? Math.Min(35, skewMs * 0.5) : 0);
+                }
                 if (QueueCriterionEnabled && QueueInfluencePercent > 0 && x.QueueSamples > 0)
                 {
                     double averageQueue = (double)x.TotalQueueMilliseconds / x.QueueSamples;
@@ -270,8 +303,8 @@ internal sealed class LearningEngine
                     double averageError = Math.Abs(averageQueue - targetQueue);
                     double queueSpread = Math.Max(0, x.PeakQueueMs - x.MinQueueMs);
                     double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
-                    queuePenalty = averageError * 0.8 + queueSpread * 0.15 + peakExcess * 0.25;
-                    queuePenalty *= QueueInfluencePercent / 100.0;
+                    queuePenalty += (averageError * 0.8 + queueSpread * 0.15 + peakExcess * 0.25)
+                        * QueueInfluencePercent / 100.0;
                 }
                 return x.StableSeconds + x.StableSessions * 45 - queuePenalty;
             })
@@ -449,6 +482,13 @@ internal sealed class LearningEngine
         public bool DriftCorrection { get; set; }
         public bool AutoQueueEnabled { get; set; }
         public long TotalEffectiveBufferMilliseconds { get; set; }
+        public double TotalAbsCaptureDriftPpm { get; set; }
+        public double TotalAbsEndpointDriftPpm { get; set; }
+        public double TotalAbsAppliedCorrectionPpm { get; set; }
+        public double TotalMasterFrameSkewMs { get; set; }
+        public int ClockSamples { get; set; }
+        public double ClockConfidenceWeight { get; set; }
+        public double MasterFrameSkewConfidenceWeight { get; set; }
         public int EffectiveBufferSamples { get; set; }
         public int Sessions { get; set; }
         public int StableSessions { get; set; }
@@ -487,6 +527,12 @@ internal sealed class LearningEngine
         public int QueueMinMs { get; set; }
         public int QueuePeakMs { get; set; }
         public int QueueSamples { get; set; }
+        public double CaptureDriftPpm { get; set; }
+        public double EndpointDriftPpm { get; set; }
+        public int AppliedCorrectionPpm { get; set; }
+        public double ClockConfidence { get; set; }
+        public double MasterFrameSkewMs { get; set; }
+        public bool MasterFrameSkewValid { get; set; }
         public int CaptureGainPercent { get; set; } = 100;
         public int CaptureBufferMs { get; set; } = 100;
         public int TargetQueueMs { get; set; }

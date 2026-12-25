@@ -506,6 +506,20 @@ public partial class MainWindow : Window
             double seconds = sessionClock.Elapsed.TotalSeconds;
             var routeObservations = new List<QueueObservation>();
             bool allRoutesStable = !sessionFaulted;
+            long comparisonTicks = Stopwatch.GetTimestamp();
+            int masterSampleRate = capture?.WaveFormat.SampleRate ?? masterAudioClock?.SampleRate ?? 0;
+            var framePositions = routes.Select(pair => new MasterFramePosition(
+                pair.Key,
+                pair.Value.LatestMasterFrameConsumed,
+                pair.Value.LatestMasterFrameConsumedTimestampTicks)).ToArray();
+            MasterFrameSkew skew = masterSampleRate > 0
+                ? MasterFrameSkewCalculator.Compare(
+                    framePositions, masterSampleRate, Stopwatch.Frequency,
+                    maximumTimestampSpreadMilliseconds: 50,
+                    comparisonTimestampTicks: comparisonTicks,
+                    maximumSampleAgeMilliseconds: 250)
+                : new MasterFrameSkew(false, 0, 0, 0, 0, 0, 0, 0, "capture sample rate unavailable");
+
             foreach (var pair in routes)
             {
                 var vm = outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key);
@@ -516,9 +530,22 @@ public partial class MainWindow : Window
                 int effectiveBufferMs = pair.Value.EffectiveBufferMs;
                 bool routeStable = IsQueueSessionStable(settings, q, effectiveBufferMs, pair.Value.UnderrunMilliseconds);
                 allRoutesStable &= routeStable;
+                var captureClock = pair.Value.CaptureClockDrift;
+                var endpointClock = pair.Value.EndpointClockDrift;
+                long consumedFrame = pair.Value.LatestMasterFrameConsumed;
+                long consumedTicks = pair.Value.LatestMasterFrameConsumedTimestampTicks;
+                bool clockValid = captureClock.IsValid && endpointClock.IsValid &&
+                    captureClock.Confidence >= 0.25 && endpointClock.Confidence >= 0.25 &&
+                    consumedFrame >= 0 && consumedTicks > 0 &&
+                    comparisonTicks >= consumedTicks &&
+                    comparisonTicks - consumedTicks <= Stopwatch.Frequency;
                 learner.RecordSession(pair.Key, vm.Name, settings, seconds,
                     !sessionFaulted && routeStable,
-                    q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count, effectiveBufferMs);
+                    q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count, effectiveBufferMs,
+                    captureClock.DriftPpm, endpointClock.DriftPpm, pair.Value.AppliedClockCorrectionPpm,
+                    Math.Min(captureClock.Confidence, endpointClock.Confidence),
+                    skew.IsComparable ? skew.SpreadMilliseconds : 0,
+                    clockValid, skew.IsComparable);
             }
 
             if (!string.IsNullOrWhiteSpace(activeCaptureSourceId) && routeObservations.Count > 0)
