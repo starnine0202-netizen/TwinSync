@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer autoSyncTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer profileSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
+    private readonly DispatcherTimer reconnectTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly LearningEngine learner = new();
     private ConfigurableLoopbackCapture? capture;
     private Stopwatch? sessionClock;
@@ -56,6 +57,7 @@ public partial class MainWindow : Window
         LoadCaptureProfiles();
         meterTimer.Tick += (_, _) => UpdateQueueStatus();
         autoSyncTimer.Tick += AutoSync_Tick;
+        reconnectTimer.Tick += ReconnectTimer_Tick;
         profileSaveTimer.Tick += (_, _) =>
         {
             profileSaveTimer.Stop();
@@ -396,6 +398,7 @@ public partial class MainWindow : Window
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
             if (autoResyncEnabled) autoSyncTimer.Start();
+            reconnectTimer.Start();
             else autoSyncTimer.Stop();
             AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
             StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
@@ -520,21 +523,116 @@ public partial class MainWindow : Window
 
             if (routes.Count == 0)
             {
-                StatusText.Text = "All output routes failed. Stopping the shared capture session. " + message;
-                HealthText.Text = "No healthy output routes remain · stopping safely.";
-                StopRouting();
-                return;
+                StatusText.Text = "All selected outputs are disconnected. Waiting for automatic reconnection. " + message;
+                HealthText.Text = "No active output routes · shared capture remains alive while reconnect is attempted.";
             }
-
-            StatusText.Text = $"Output disconnected: {removed.DeviceName}. Remaining outputs continue.";
-            HealthText.Text = "One output route was isolated · " + message + $" · {routes.Count} output(s) still active.";
+            else
+            {
+                StatusText.Text = $"Output disconnected: {removed.DeviceName}. Automatic reconnect is checking every 2 seconds.";
+                HealthText.Text = "One output route was isolated · " + message + $" · {routes.Count} output(s) still active.";
+            }
             if (capture != null)
                 CaptureSourceStatusText.Text = "CAPTURING · one failed output isolated; other routes remain active.";
         }));
     }
 
+    private void ReconnectTimer_Tick(object? sender, EventArgs e)
+    {
+        if (sessionClock == null || capture == null)
+        {
+            reconnectTimer.Stop();
+            return;
+        }
+
+        int recovered = 0;
+        foreach (var vm in outputDevices.Where(d => d.IsSelected && !d.IsSource).ToArray())
+        {
+            if (routes.TryGetValue(vm.DeviceId, out _))
+                continue;
+
+            MMDevice? freshDevice = null;
+            AudioRoute? route = null;
+            try
+            {
+                // The view-model's original MMDevice may refer to a removed endpoint.
+                // Resolve a fresh Core Audio wrapper by the saved endpoint ID.
+                freshDevice = enumerator.GetDevice(vm.DeviceId);
+                if (freshDevice.State != DeviceState.Active)
+                {
+                    freshDevice.Dispose();
+                    continue;
+                }
+
+                route = new AudioRoute(freshDevice, capture.WaveFormat, ownsDevice: true)
+                {
+                    VolumePercent = vm.Volume,
+                    DelayMs = vm.DelayMs,
+                    BufferMs = vm.BufferMs,
+                    DriftCorrection = vm.DriftCorrection
+                };
+                freshDevice = null; // AudioRoute now owns this endpoint wrapper.
+
+                route.SetAudioEnhancement(vm.VolumeBoostPercent, vm.EqBassDb, vm.EqLowMidDb,
+                    vm.EqMidDb, vm.EqPresenceDb, vm.EqTrebleDb);
+                route.Faulted += Route_Faulted;
+                route.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
+
+                if (!routes.TryAdd(vm.DeviceId, route))
+                {
+                    route.Faulted -= Route_Faulted;
+                    route.Dispose();
+                    continue;
+                }
+
+                try
+                {
+                    route.Start();
+                }
+                catch
+                {
+                    routes.TryRemove(vm.DeviceId, route, out _);
+                    route.Faulted -= Route_Faulted;
+                    route.Dispose();
+                    throw;
+                }
+
+                vm.Observation.Reset();
+                vm.SetRoutingState(true);
+                vm.UpdateAutoQueue(route.EffectiveBufferMs,
+                    vm.AutoQueueEnabled ? "reconnected · warming up" : "reconnected · manual mode");
+                recovered++;
+                route = null; // Registry owns the active route now.
+            }
+            catch
+            {
+                if (route != null)
+                {
+                    routes.TryRemove(vm.DeviceId, route, out _);
+                    route.Faulted -= Route_Faulted;
+                    route.Dispose();
+                }
+                freshDevice?.Dispose();
+                // Bluetooth endpoints can take a moment to initialize after reconnect.
+                // Retry on the next tick without disturbing healthy outputs.
+            }
+        }
+
+        if (recovered > 0)
+        {
+            StatusText.Text = recovered == 1
+                ? "A disconnected output has reconnected. Its queue is warming up."
+                : $"{recovered} disconnected outputs have reconnected. Their queues are warming up.";
+            HealthText.Text = $"Automatic recovery restored {recovered} output route(s) · {routes.Count} active output(s).";
+        }
+        else if (routes.Count == 0)
+        {
+            StatusText.Text = "Waiting for a selected output device to become active again…";
+        }
+    }
+
     private void StopRouting()
     {
+        reconnectTimer.Stop();
         var routeSnapshot = routes.Snapshot();
         autoSyncTimer.Stop();
         meterTimer.Stop();
