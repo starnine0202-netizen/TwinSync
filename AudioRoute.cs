@@ -25,6 +25,8 @@ internal sealed class AudioRoute : IDisposable
     private long lastCorrectionUpdateTicks;
     private readonly object endpointClockGate = new();
     private readonly Timer endpointClockTimer;
+    private readonly bool ownsEndpointDevice;
+    private readonly MMDevice? deviceForDispose;
     private EndpointClockSample? latestEndpointClockSample;
     private long latestMasterFrameEnd = -1;
     private long latestCaptureTimestampTicks;
@@ -38,8 +40,10 @@ internal sealed class AudioRoute : IDisposable
     public event Action<AudioRoute, string>? Faulted;
     public bool IsFaulted => Volatile.Read(ref faulted) != 0;
 
-    public AudioRoute(MMDevice device, WaveFormat sourceFormat)
+    public AudioRoute(MMDevice device, WaveFormat sourceFormat, bool ownsDevice = false)
     {
+        ownsEndpointDevice = ownsDevice;
+        deviceForDispose = ownsDevice ? device : null;
         if (sourceFormat.Encoding != WaveFormatEncoding.IeeeFloat || sourceFormat.BitsPerSample != 32)
             throw new NotSupportedException("TwinSync 0.4 currently requires 32-bit IEEE float loopback audio.");
 
@@ -260,6 +264,8 @@ internal sealed class AudioRoute : IDisposable
             try { output.Stop(); } catch { }
             output.PlaybackStopped -= Output_PlaybackStopped;
             output.Dispose();
+            if (ownsEndpointDevice)
+                deviceForDispose?.Dispose();
         }
     }
 }
