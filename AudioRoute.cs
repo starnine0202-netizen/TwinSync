@@ -24,6 +24,8 @@ internal sealed class AudioRoute : IDisposable
     private long latestEndpointClockDriftTicks;
     private long lastCorrectionUpdateTicks;
     private readonly object endpointClockGate = new();
+    // Prevent capture fan-out from entering a route while it is being disposed.
+    private readonly object lifetimeGate = new();
     private readonly Timer endpointClockTimer;
     private readonly bool ownsEndpointDevice;
     private readonly MMDevice? deviceForDispose;
@@ -195,9 +197,15 @@ internal sealed class AudioRoute : IDisposable
         provider.SetAudioEnhancement(boostPercent, bassDb, lowMidDb, midDb, presenceDb, trebleDb);
     public void Start()
     {
-        output.Play();
-        // Keep COM/WASAPI clock queries off the WPF dispatcher and audio render callback.
-        endpointClockTimer.Change(0, 500);
+        lock (lifetimeGate)
+        {
+            if (Volatile.Read(ref disposed) != 0 || IsFaulted)
+                throw new ObjectDisposedException(nameof(AudioRoute));
+
+            output.Play();
+            // Keep COM/WASAPI clock queries off the WPF dispatcher and audio render callback.
+            endpointClockTimer.Change(0, 500);
+        }
     }
 
     public void SetAutoQueueEnabled(bool enabled, int manualBufferMs)
@@ -229,43 +237,59 @@ internal sealed class AudioRoute : IDisposable
 
     public void Write(byte[] data, int count)
     {
-        if (Volatile.Read(ref disposed) == 0 && !IsFaulted)
-            provider.Write(data, 0, count);
+        lock (lifetimeGate)
+        {
+            if (Volatile.Read(ref disposed) == 0 && !IsFaulted)
+                provider.Write(data, 0, count);
+        }
     }
 
     public void Write(byte[] data, int count, long firstMasterFrame, long captureTimestampTicks)
     {
-        if (Volatile.Read(ref disposed) != 0 || IsFaulted) return;
-        provider.Write(data, 0, count, firstMasterFrame);
-
-        int frames = count / provider.WaveFormat.BlockAlign;
-        if (frames <= 0 || firstMasterFrame < 0) return;
-        Interlocked.Exchange(ref latestMasterFrameEnd, firstMasterFrame + frames);
-        Interlocked.Exchange(ref latestCaptureTimestampTicks, captureTimestampTicks);
-        lock (captureClockGate)
+        lock (lifetimeGate)
         {
-            // Invalid/reset/collecting samples must invalidate the previous estimate
-            // immediately; otherwise a stale correction could survive a clock reset.
-            latestCaptureClockDrift = captureClockMonitor.Observe(firstMasterFrame, captureTimestampTicks);
-            latestCaptureClockDriftTicks = captureTimestampTicks;
+            if (Volatile.Read(ref disposed) != 0 || IsFaulted) return;
+            provider.Write(data, 0, count, firstMasterFrame);
+
+            int frames = count / provider.WaveFormat.BlockAlign;
+            if (frames <= 0 || firstMasterFrame < 0) return;
+            Interlocked.Exchange(ref latestMasterFrameEnd, firstMasterFrame + frames);
+            Interlocked.Exchange(ref latestCaptureTimestampTicks, captureTimestampTicks);
+            lock (captureClockGate)
+            {
+                // Invalid/reset/collecting samples must invalidate the previous estimate
+                // immediately; otherwise a stale correction could survive a clock reset.
+                latestCaptureClockDrift = captureClockMonitor.Observe(firstMasterFrame, captureTimestampTicks);
+                latestCaptureClockDriftTicks = captureTimestampTicks;
+            }
+            Interlocked.Increment(ref capturePacketsReceived);
         }
-        Interlocked.Increment(ref capturePacketsReceived);
     }
 
-    public void PlayTestTone() => provider.WriteTestTone(660, 0.35f, 500);
+    public void PlayTestTone()
+    {
+        lock (lifetimeGate)
+        {
+            if (Volatile.Read(ref disposed) == 0 && !IsFaulted)
+                provider.WriteTestTone(660, 0.35f, 500);
+        }
+    }
 
     public void Dispose()
     {
-        lock (endpointClockGate)
+        lock (lifetimeGate)
         {
-            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-            endpointClockTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            endpointClockTimer.Dispose();
-            try { output.Stop(); } catch { }
-            output.PlaybackStopped -= Output_PlaybackStopped;
-            output.Dispose();
-            if (ownsEndpointDevice)
-                deviceForDispose?.Dispose();
+            lock (endpointClockGate)
+            {
+                if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+                endpointClockTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                endpointClockTimer.Dispose();
+                try { output.Stop(); } catch { }
+                output.PlaybackStopped -= Output_PlaybackStopped;
+                output.Dispose();
+                if (ownsEndpointDevice)
+                    deviceForDispose?.Dispose();
+            }
         }
     }
 }
