@@ -136,12 +136,14 @@ internal sealed class LearningEngine
             candidate.StableSeconds += seconds;
         }
         candidate.LastUsedUtc = DateTime.UtcNow;
-        if (clockTelemetryValid)
+        double confidenceWeight = clockTelemetryValid ? Math.Clamp(clockConfidence, 0, 1) : 0;
+        if (confidenceWeight > 0)
         {
-            candidate.TotalAbsCaptureDriftPpm += Math.Abs(captureDriftPpm);
-            candidate.TotalAbsEndpointDriftPpm += Math.Abs(endpointDriftPpm);
-            candidate.TotalAbsAppliedCorrectionPpm += Math.Abs(appliedCorrectionPpm);
-            candidate.TotalMasterFrameSkewMs += Math.Max(0, masterFrameSkewMs);
+            candidate.TotalAbsCaptureDriftPpm += Math.Abs(captureDriftPpm) * confidenceWeight;
+            candidate.TotalAbsEndpointDriftPpm += Math.Abs(endpointDriftPpm) * confidenceWeight;
+            candidate.TotalAbsAppliedCorrectionPpm += Math.Abs(appliedCorrectionPpm) * confidenceWeight;
+            candidate.TotalMasterFrameSkewMs += Math.Max(0, masterFrameSkewMs) * confidenceWeight;
+            candidate.ClockConfidenceWeight += confidenceWeight;
             candidate.ClockSamples++;
         }
         if (queueSamples > 0)
@@ -273,12 +275,12 @@ internal sealed class LearningEngine
             .OrderByDescending(x =>
             {
                 double queuePenalty = 0;
-                if (x.ClockSamples > 0)
+                if (x.ClockConfidenceWeight > 0)
                 {
-                    double captureDrift = x.TotalAbsCaptureDriftPpm / x.ClockSamples;
-                    double endpointDrift = x.TotalAbsEndpointDriftPpm / x.ClockSamples;
-                    double correction = x.TotalAbsAppliedCorrectionPpm / x.ClockSamples;
-                    double skewMs = x.TotalMasterFrameSkewMs / x.ClockSamples;
+                    double captureDrift = x.TotalAbsCaptureDriftPpm / x.ClockConfidenceWeight;
+                    double endpointDrift = x.TotalAbsEndpointDriftPpm / x.ClockConfidenceWeight;
+                    double correction = x.TotalAbsAppliedCorrectionPpm / x.ClockConfidenceWeight;
+                    double skewMs = x.TotalMasterFrameSkewMs / x.ClockConfidenceWeight;
                     // Clock telemetry is a ranking signal only; it never changes live correction.
                     queuePenalty += Math.Min(25, captureDrift * 0.015)
                         + Math.Min(25, endpointDrift * 0.015)
@@ -295,8 +297,8 @@ internal sealed class LearningEngine
                     double averageError = Math.Abs(averageQueue - targetQueue);
                     double queueSpread = Math.Max(0, x.PeakQueueMs - x.MinQueueMs);
                     double peakExcess = Math.Max(0, x.PeakQueueMs - targetQueue);
-                    queuePenalty = averageError * 0.8 + queueSpread * 0.15 + peakExcess * 0.25;
-                    queuePenalty *= QueueInfluencePercent / 100.0;
+                    queuePenalty += (averageError * 0.8 + queueSpread * 0.15 + peakExcess * 0.25)
+                        * QueueInfluencePercent / 100.0;
                 }
                 return x.StableSeconds + x.StableSessions * 45 - queuePenalty;
             })
@@ -479,6 +481,7 @@ internal sealed class LearningEngine
         public double TotalAbsAppliedCorrectionPpm { get; set; }
         public double TotalMasterFrameSkewMs { get; set; }
         public int ClockSamples { get; set; }
+        public double ClockConfidenceWeight { get; set; }
         public int EffectiveBufferSamples { get; set; }
         public int Sessions { get; set; }
         public int StableSessions { get; set; }
