@@ -548,7 +548,7 @@ public partial class MainWindow : Window
             double seconds = sessionClock.Elapsed.TotalSeconds;
             var routeObservations = new List<QueueObservation>();
             bool allRoutesStable = !sessionFaulted;
-            foreach (var pair in routes.Snapshot())
+            foreach (var pair in routeSnapshot)
             {
                 var vm = outputDevices.FirstOrDefault(d => d.DeviceId == pair.Key);
                 if (vm == null) continue;
