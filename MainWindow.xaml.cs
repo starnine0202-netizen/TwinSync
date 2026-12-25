@@ -387,7 +387,6 @@ public partial class MainWindow : Window
             StartButton.IsEnabled = true;
             StartButton.Content = "Stop Audio Routing";
             AutoSyncToggleButton.IsEnabled = true;
-            UpdateAutoSyncToggleUi();
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
             UpdateAutoSyncToggleUi();
