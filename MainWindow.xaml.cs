@@ -615,8 +615,13 @@ public partial class MainWindow : Window
 
             if (pair.Value.AutoQueueEnabled)
             {
-                string autoStatus = pair.Value.UpdateAutoQueue();
-                vm.UpdateAutoQueue(pair.Value.EffectiveBufferMs, autoStatus);
+                int previousBufferMs = pair.Value.EffectiveBufferMs;
+                QueueAutoUpdate autoUpdate = pair.Value.UpdateAutoQueue();
+                if (autoUpdate.Changed && learner.Enabled)
+                    learner.RecordAutoQueueDecision(pair.Key, pair.Value.DeviceName,
+                        previousBufferMs, autoUpdate.BufferMs, autoUpdate.Status,
+                        pair.Value.DelayMs);
+                vm.UpdateAutoQueue(pair.Value.EffectiveBufferMs, autoUpdate.Status);
             }
             else
             {
