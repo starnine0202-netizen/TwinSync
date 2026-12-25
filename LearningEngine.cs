@@ -80,6 +80,26 @@ internal sealed class LearningEngine
         });
     }
 
+    public void RecordAutoQueueDecision(string id, string name, int previousBufferMs,
+        int newBufferMs, string reason, int delayMs)
+    {
+        if (!Enabled || previousBufferMs == newBufferMs) return;
+
+        var device = GetDevice(id, name);
+        device.LastSeenUtc = DateTime.UtcNow;
+        AddEvent(new LearningEvent
+        {
+            Type = "auto-queue-adjustment",
+            DeviceId = id,
+            DeviceName = name,
+            Utc = DateTime.UtcNow,
+            DelayMs = Math.Clamp(delayMs, 0, 1500),
+            PreviousEffectiveBufferMs = Math.Clamp(previousBufferMs, 20, 500),
+            EffectiveBufferMs = Math.Clamp(newBufferMs, 20, 500),
+            DecisionReason = reason
+        });
+    }
+
     public void RecordSession(string id, string name, OutputProfile settings, double seconds, bool stable, int queueAverageMs, int queueMinMs, int queuePeakMs, int queueSamples, int effectiveBufferMs)
     {
         if (!Enabled || seconds < 10) return;
@@ -268,7 +288,12 @@ internal sealed class LearningEngine
             EqPresenceDb = best.EqPresenceDb,
             EqTrebleDb = best.EqTrebleDb,
             DelayMs = best.DelayMs,
-            BufferMs = best.BufferMs,
+            // Auto Queue's stable-session effective value is the learned result,
+            // not merely the original manual profile value. Require multiple samples
+            // so a short or interrupted run cannot overwrite the manual baseline.
+            BufferMs = best.AutoQueueEnabled && best.EffectiveBufferSamples >= 8
+                ? Math.Clamp((int)Math.Round((double)best.TotalEffectiveBufferMilliseconds / best.EffectiveBufferSamples), 20, 500)
+                : best.BufferMs,
             DriftCorrection = best.DriftCorrection,
             AutoQueueEnabled = best.AutoQueueEnabled
         };
@@ -456,6 +481,8 @@ internal sealed class LearningEngine
         public bool DriftCorrection { get; set; }
         public bool AutoQueueEnabled { get; set; }
         public int EffectiveBufferMs { get; set; } = 100;
+        public int PreviousEffectiveBufferMs { get; set; }
+        public string DecisionReason { get; set; } = "";
         public int QueueAverageMs { get; set; }
         public int QueueMinMs { get; set; }
         public int QueuePeakMs { get; set; }
