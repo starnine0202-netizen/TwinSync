@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer meterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private WasapiLoopbackCapture? capture;
     private AudioRoute? routeA, routeB;
+    private AudioGapDetector? gapDetector;
     private bool loadingControls;
     private string ProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TwinSync", "profiles.json");
 
@@ -102,9 +103,7 @@ public partial class MainWindow : Window
             if (a.ID == b.ID) throw new InvalidOperationException("Output A and Output B must be different.");
 
             capture = new WasapiLoopbackCapture(source);
-            if (capture.WaveFormat.Encoding != WaveFormatEncoding.IeeeFloat || capture.WaveFormat.BitsPerSample != 32)
-                throw new NotSupportedException("The selected loopback endpoint did not provide 32-bit float audio.");
-
+            gapDetector = new AudioGapDetector(capture.WaveFormat);
             routeA = new AudioRoute(a, capture.WaveFormat);
             routeB = new AudioRoute(b, capture.WaveFormat);
             ApplyControlsToRoute(true);
@@ -119,7 +118,8 @@ public partial class MainWindow : Window
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
             meterTimer.Start();
-            StatusText.Text = "Routing active. Volume, delay and buffer changes apply live.";
+            StatusText.Text = "Routing active. Gap detection and queue protection are live.";
+            GapStatusText.Text = "Analyzing input: RMS threshold -50 dBFS · minimum gap 250 ms.";
             HealthText.Text = "Both output streams started.";
         }
         catch (Exception ex) { StopRouting(); StatusText.Text = "Could not start: " + ex.Message; }
@@ -128,6 +128,7 @@ public partial class MainWindow : Window
     private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
     {
         if (e.BytesRecorded <= 0) return;
+        gapDetector?.Analyze(e.Buffer, 0, e.BytesRecorded);
         routeA?.Write(e.Buffer, e.BytesRecorded);
         routeB?.Write(e.Buffer, e.BytesRecorded);
     }
@@ -157,7 +158,8 @@ public partial class MainWindow : Window
         }
         if (routeA != null) { routeA.Faulted -= Route_Faulted; routeA.Dispose(); routeA = null; }
         if (routeB != null) { routeB.Faulted -= Route_Faulted; routeB.Dispose(); routeB = null; }
-        if (IsInitialized) { StartButton.IsEnabled = true; StopButton.IsEnabled = false; }
+        gapDetector = null;
+        if (IsInitialized) { StartButton.IsEnabled = true; StopButton.IsEnabled = false; UpdateQueueStatus(); }
     }
 
     private void ApplyControlsToRoute(bool first)
@@ -168,6 +170,7 @@ public partial class MainWindow : Window
         route.DelayMs = (int)(first ? DelayASlider.Value : DelayBSlider.Value);
         route.BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value);
         route.DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true;
+        route.QueueTrimEnabled = (first ? QueueTrimACheck.IsChecked : QueueTrimBCheck.IsChecked) == true;
     }
 
     private void ApplyProfileToControls(MMDevice? device, bool first)
@@ -176,8 +179,16 @@ public partial class MainWindow : Window
         profiles.TryGetValue(device.ID, out var p);
         p ??= new OutputProfile();
         loadingControls = true;
-        if (first) { VolumeASlider.Value = p.Volume; DelayASlider.Value = p.DelayMs; BufferASlider.Value = p.BufferMs; DriftACheck.IsChecked = p.DriftCorrection; }
-        else { VolumeBSlider.Value = p.Volume; DelayBSlider.Value = p.DelayMs; BufferBSlider.Value = p.BufferMs; DriftBCheck.IsChecked = p.DriftCorrection; }
+        if (first)
+        {
+            VolumeASlider.Value = p.Volume; DelayASlider.Value = p.DelayMs; BufferASlider.Value = p.BufferMs;
+            DriftACheck.IsChecked = p.DriftCorrection; QueueTrimACheck.IsChecked = p.QueueTrimEnabled;
+        }
+        else
+        {
+            VolumeBSlider.Value = p.Volume; DelayBSlider.Value = p.DelayMs; BufferBSlider.Value = p.BufferMs;
+            DriftBCheck.IsChecked = p.DriftCorrection; QueueTrimBCheck.IsChecked = p.QueueTrimEnabled;
+        }
         loadingControls = false;
         ApplyControlsToRoute(first);
         UpdateLabels();
@@ -193,7 +204,8 @@ public partial class MainWindow : Window
             Volume = (int)(first ? VolumeASlider.Value : VolumeBSlider.Value),
             DelayMs = (int)(first ? DelayASlider.Value : DelayBSlider.Value),
             BufferMs = (int)(first ? BufferASlider.Value : BufferBSlider.Value),
-            DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true
+            DriftCorrection = (first ? DriftACheck.IsChecked : DriftBCheck.IsChecked) == true,
+            QueueTrimEnabled = (first ? QueueTrimACheck.IsChecked : QueueTrimBCheck.IsChecked) == true
         };
         SaveProfiles();
     }
@@ -210,12 +222,25 @@ public partial class MainWindow : Window
 
     private void UpdateQueueStatus()
     {
-        QueueAText.Text = routeA == null ? "Queue: --" : "Queue: " + routeA.QueuedMilliseconds + " ms";
-        QueueBText.Text = routeB == null ? "Queue: --" : "Queue: " + routeB.QueuedMilliseconds + " ms";
+        QueueAText.Text = routeA == null ? "Queue: --" :
+            $"Queue: {routeA.QueuedMilliseconds} ms / target {routeA.QueueTargetMilliseconds} ms · peak {routeA.PeakQueueMilliseconds} ms · trimmed {routeA.QueueTrimmedMilliseconds} ms ({routeA.QueueTrimEvents} events)";
+        QueueBText.Text = routeB == null ? "Queue: --" :
+            $"Queue: {routeB.QueuedMilliseconds} ms / target {routeB.QueueTargetMilliseconds} ms · peak {routeB.PeakQueueMilliseconds} ms · trimmed {routeB.QueueTrimmedMilliseconds} ms ({routeB.QueueTrimEvents} events)";
+
+        if (gapDetector == null)
+        {
+            GapStatusText.Text = "Input gap detector: waiting · -50 dBFS threshold · 250 ms minimum";
+            return;
+        }
+
+        AudioGapSnapshot gap = gapDetector.Snapshot;
+        string state = gap.IsSilent
+            ? (gap.GapDetected ? $"GAP detected ({gap.CurrentGapMs} ms)" : $"quiet input ({gap.CurrentGapMs} ms)")
+            : "signal present";
+        GapStatusText.Text = $"Input: {state} · last gap {gap.LastGapMs} ms · total gaps {gap.DetectedGapCount} · RMS {gap.RmsDbFs:F1} dBFS";
     }
 
-    // XAML applies initial Slider values before all named controls are available.
-    // Ignore those construction-time events; normal user changes are handled after the window loads.
+    // Ignore construction-time Slider events; normal changes apply live after the window loads.
     private void VolumeA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
     private void VolumeB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
     private void DelayA_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(true); SaveProfile(true); }
@@ -224,6 +249,8 @@ public partial class MainWindow : Window
     private void BufferB_Changed(object s, RoutedPropertyChangedEventArgs<double> e) { if (!IsLoaded || loadingControls) return; UpdateLabels(); ApplyControlsToRoute(false); SaveProfile(false); }
     private void DriftA_Changed(object s, RoutedEventArgs e) { if (!IsLoaded || loadingControls) return; ApplyControlsToRoute(true); SaveProfile(true); }
     private void DriftB_Changed(object s, RoutedEventArgs e) { if (!IsLoaded || loadingControls) return; ApplyControlsToRoute(false); SaveProfile(false); }
+    private void QueueTrimA_Changed(object s, RoutedEventArgs e) { if (!IsLoaded || loadingControls) return; ApplyControlsToRoute(true); SaveProfile(true); }
+    private void QueueTrimB_Changed(object s, RoutedEventArgs e) { if (!IsLoaded || loadingControls) return; ApplyControlsToRoute(false); SaveProfile(false); }
     private void OutputA_SelectionChanged(object s, SelectionChangedEventArgs e) { if (IsInitialized) ApplyProfileToControls(OutputABox.SelectedItem as MMDevice, true); }
     private void OutputB_SelectionChanged(object s, SelectionChangedEventArgs e) { if (IsInitialized) ApplyProfileToControls(OutputBBox.SelectedItem as MMDevice, false); }
 
@@ -251,4 +278,5 @@ internal sealed class OutputProfile
     public int DelayMs { get; set; } = 0;
     public int BufferMs { get; set; } = 100;
     public bool DriftCorrection { get; set; } = true;
+    public bool QueueTrimEnabled { get; set; } = true;
 }
