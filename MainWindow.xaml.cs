@@ -344,37 +344,56 @@ public partial class MainWindow : Window
             if (capture.WaveFormat.Encoding != WaveFormatEncoding.IeeeFloat || capture.WaveFormat.BitsPerSample != 32)
                 throw new NotSupportedException("The selected loopback endpoint did not provide 32-bit float audio.");
 
+            var startupFailures = new List<string>();
             foreach (var vm in selected)
             {
-                // Starting Auto Sync means every selected output participates in
-                // clock-drift correction. Older saved profiles may contain false
-                // from a previous manual setting; normalize them here so one
-                // Bluetooth route cannot silently run without clock correction.
-                if (!vm.DriftCorrection)
-                    vm.DriftCorrection = true;
+                AudioRoute? route = null;
+                try
+                {
+                    // Starting Auto Sync means every selected output participates in
+                    // clock-drift correction. Older saved profiles may contain false
+                    // from a previous manual setting; normalize them here.
+                    if (!vm.DriftCorrection)
+                        vm.DriftCorrection = true;
 
-                var route = new AudioRoute(vm.Device, capture.WaveFormat)
-                {
-                    VolumePercent = vm.Volume,
-                    DelayMs = vm.DelayMs,
-                    BufferMs = vm.BufferMs,
-                    DriftCorrection = vm.DriftCorrection
-                };
-                route.SetAudioEnhancement(vm.VolumeBoostPercent, vm.EqBassDb, vm.EqLowMidDb,
-                    vm.EqMidDb, vm.EqPresenceDb, vm.EqTrebleDb);
-                route.Faulted += Route_Faulted;
-                route.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
-                vm.UpdateAutoQueue(route.EffectiveBufferMs,
-                    vm.AutoQueueEnabled ? "warming up" : "manual mode");
-                if (!routes.TryAdd(vm.DeviceId, route))
-                {
-                    route.Dispose();
-                    throw new InvalidOperationException($"An audio route already exists for {vm.Name}.");
+                    route = new AudioRoute(vm.Device, capture.WaveFormat)
+                    {
+                        VolumePercent = vm.Volume,
+                        DelayMs = vm.DelayMs,
+                        BufferMs = vm.BufferMs,
+                        DriftCorrection = vm.DriftCorrection
+                    };
+                    route.SetAudioEnhancement(vm.VolumeBoostPercent, vm.EqBassDb, vm.EqLowMidDb,
+                        vm.EqMidDb, vm.EqPresenceDb, vm.EqTrebleDb);
+                    route.Faulted += Route_Faulted;
+                    route.SetAutoQueueEnabled(vm.AutoQueueEnabled, vm.BufferMs);
+                    vm.UpdateAutoQueue(route.EffectiveBufferMs,
+                        vm.AutoQueueEnabled ? "warming up" : "manual mode");
+
+                    if (!routes.TryAdd(vm.DeviceId, route))
+                        throw new InvalidOperationException($"An audio route already exists for {vm.Name}.");
+
+                    route.Start();
+                    vm.SetRoutingState(true);
+                    vm.Observation.Reset();
+                    route = null; // The registry owns this successfully started route.
                 }
-                route.Start();
-                vm.SetRoutingState(true);
-                vm.Observation.Reset();
+                catch (Exception ex)
+                {
+                    if (route != null)
+                    {
+                        routes.TryRemove(vm.DeviceId, route, out _);
+                        route.Faulted -= Route_Faulted;
+                        route.Dispose();
+                    }
+                    vm.SetRoutingState(false);
+                    startupFailures.Add($"{vm.Name}: {ex.Message}");
+                }
             }
+
+            if (routes.Count == 0)
+                throw new InvalidOperationException("None of the selected output devices could be started. " +
+                    string.Join(" | ", startupFailures));
             masterAudioClock = new MasterAudioClock(capture.WaveFormat.SampleRate);
             masterAudioClock.Start(Stopwatch.GetTimestamp());
             Interlocked.Exchange(ref capturePacketCount, 0);
@@ -385,8 +404,7 @@ public partial class MainWindow : Window
             capture.RecordingStopped += Capture_RecordingStopped;
             capture.StartRecording();
             sessionClock = Stopwatch.StartNew();
-            sessionFaulted = false;
-            foreach (var vm in outputDevices) vm.SetRoutingState(true);
+            sessionFaulted = startupFailures.Count > 0;
             SourceBox.IsEnabled = false;
             CaptureBufferSlider.IsEnabled = false;
             ApplyLearnedCaptureButton.IsEnabled = false;
@@ -401,8 +419,12 @@ public partial class MainWindow : Window
             else autoSyncTimer.Stop();
             reconnectTimer.Start();
             AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
-            StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
-            HealthText.Text = "One shared capture stream · independent per-device queues and settings.";
+            StatusText.Text = startupFailures.Count == 0
+                ? $"Routing active to {routes.Count} output(s). Manual controls remain available."
+                : $"Routing active to {routes.Count} output(s). {startupFailures.Count} output(s) failed to start and will be retried automatically.";
+            HealthText.Text = startupFailures.Count == 0
+                ? "One shared capture stream · independent per-device queues and settings."
+                : "Healthy outputs are active · failed selected outputs will be retried every 2 seconds.";
         }
         catch (Exception ex)
         {
