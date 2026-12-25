@@ -350,12 +350,6 @@ public partial class MainWindow : Window
                 AudioRoute? route = null;
                 try
                 {
-                    // Starting Auto Sync means every selected output participates in
-                    // clock-drift correction. Older saved profiles may contain false
-                    // from a previous manual setting; normalize them here.
-                    if (!vm.DriftCorrection)
-                        vm.DriftCorrection = true;
-
                     route = new AudioRoute(vm.Device, capture.WaveFormat)
                     {
                         VolumePercent = vm.Volume,
@@ -415,10 +409,7 @@ public partial class MainWindow : Window
             UpdateAutoSyncToggleUi();
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
-            if (autoResyncEnabled) autoSyncTimer.Start();
-            else autoSyncTimer.Stop();
             reconnectTimer.Start();
-            AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
             StatusText.Text = startupFailures.Count == 0
                 ? $"Routing active to {routes.Count} output(s). Manual controls remain available."
                 : $"Routing active to {routes.Count} output(s). {startupFailures.Count} output(s) failed to start and will be retried automatically.";
@@ -459,20 +450,41 @@ public partial class MainWindow : Window
         // Toggle only periodic in-place correction. Audio capture, WASAPI render
         // clients, Bluetooth connections, and output queues remain untouched.
         autoResyncEnabled = !autoResyncEnabled;
-        if (sessionClock != null && routes.Count > 0)
-        {
-            if (autoResyncEnabled) autoSyncTimer.Start();
-            else autoSyncTimer.Stop();
-        }
         UpdateAutoSyncToggleUi();
     }
 
     private void UpdateAutoSyncToggleUi()
     {
-        AutoSyncToggleButton.Content = autoResyncEnabled ? "Auto Re-Sync: ON · 5 sec" : "Auto Re-Sync: OFF";
-        AutoSyncStatusText.Text = autoResyncEnabled
-            ? "Automatic in-place re-sync enabled · every 5 seconds · no audio stream restart."
-            : "Automatic re-sync paused · audio routing continues without interruption.";
+        bool routingActive = sessionClock != null && routes.Count > 0;
+        int eligibleOutputs = routingActive
+            ? routes.Snapshot().Count(pair => pair.Value.DriftCorrection)
+            : 0;
+
+        if (autoResyncEnabled && routingActive && eligibleOutputs > 0)
+        {
+            AutoSyncTimerStartIfNeeded();
+            AutoSyncToggleButton.Content = "Auto Re-Sync: ON · 5 sec";
+            AutoSyncStatusText.Text =
+                $"Automatic in-place re-sync active · checking every 5 seconds · {eligibleOutputs} output(s) eligible · no stream restart.";
+        }
+        else
+        {
+            autoSyncTimer.Stop();
+            AutoSyncToggleButton.Content = autoResyncEnabled
+                ? "Auto Re-Sync: ON · when routing"
+                : "Auto Re-Sync: OFF";
+            AutoSyncStatusText.Text = !autoResyncEnabled
+                ? "Automatic re-sync paused · audio routing continues without interruption."
+                : routingActive
+                    ? "Automatic re-sync is enabled, but waiting for clock-drift correction to be enabled on an output."
+                    : "Automatic re-sync is enabled and will start when audio routing begins.";
+        }
+    }
+
+    private void AutoSyncTimerStartIfNeeded()
+    {
+        if (!autoSyncTimer.IsEnabled)
+            autoSyncTimer.Start();
     }
 
     private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
@@ -733,7 +745,6 @@ public partial class MainWindow : Window
             StartButton.IsEnabled = true;
             StartButton.Content = "Start Audio Routing";
             UpdateAutoSyncToggleUi();
-            AutoSyncStatusText.Text = "Automatic soft sync is OFF.";
             RefreshDevicesButton.IsEnabled = true;
             UpdateCaptureSourceStatus();
         }
