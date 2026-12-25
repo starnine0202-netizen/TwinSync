@@ -209,6 +209,13 @@ internal sealed class QueueAutoTuner
             return new QueueAutoUpdate(false, currentBufferMs, status);
         }
 
+        if (windowOverflow > 0)
+        {
+            healthyWindows = 0;
+            status = $"input overflow {windowOverflow} frames · checking queue pressure";
+            return new QueueAutoUpdate(false, currentBufferMs, status);
+        }
+
         // Allow normal WASAPI period jitter while rejecting unstable queues.
         int stableSpreadLimit = Math.Max(90, currentBufferMs * 2);
         bool stableWindow =
