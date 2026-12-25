@@ -387,12 +387,9 @@ public partial class MainWindow : Window
             StartButton.IsEnabled = true;
             StartButton.Content = "Stop Audio Routing";
             AutoSyncToggleButton.IsEnabled = true;
-            UpdateAutoSyncToggleUi();
             RefreshDevicesButton.IsEnabled = false;
             meterTimer.Start();
-            if (autoResyncEnabled) autoSyncTimer.Start();
-            else autoSyncTimer.Stop();
-            AutoSyncStatusText.Text = "Automatic soft sync ON · clock-drift correction enabled for every selected output · queue check every 5 seconds.";
+            UpdateAutoSyncToggleUi();
             StatusText.Text = $"Routing active to {routes.Count} output(s). Manual controls remain available.";
             HealthText.Text = "One shared capture stream · independent per-device queues and settings.";
         }
@@ -429,20 +426,34 @@ public partial class MainWindow : Window
         // Toggle only periodic in-place correction. Audio capture, WASAPI render
         // clients, Bluetooth connections, and output queues remain untouched.
         autoResyncEnabled = !autoResyncEnabled;
-        if (sessionClock != null && routes.Count > 0)
-        {
-            if (autoResyncEnabled) autoSyncTimer.Start();
-            else autoSyncTimer.Stop();
-        }
         UpdateAutoSyncToggleUi();
     }
 
     private void UpdateAutoSyncToggleUi()
     {
-        AutoSyncToggleButton.Content = autoResyncEnabled ? "Auto Re-Sync: ON · 5 sec" : "Auto Re-Sync: OFF";
-        AutoSyncStatusText.Text = autoResyncEnabled
-            ? "Automatic in-place re-sync enabled · every 5 seconds · no audio stream restart."
-            : "Automatic re-sync paused · audio routing continues without interruption.";
+        bool routingActive = sessionClock != null && routes.Count > 0;
+        if (autoResyncEnabled && routingActive)
+        {
+            AutoSyncTimerStartIfNeeded();
+            AutoSyncToggleButton.Content = "Auto Re-Sync: ON · 5 sec";
+            AutoSyncStatusText.Text = "Automatic in-place re-sync active · checking every 5 seconds · no audio stream restart.";
+        }
+        else
+        {
+            autoSyncTimer.Stop();
+            AutoSyncToggleButton.Content = autoResyncEnabled
+                ? "Auto Re-Sync: ON · when routing"
+                : "Auto Re-Sync: OFF";
+            AutoSyncStatusText.Text = autoResyncEnabled
+                ? "Auto Re-Sync is enabled and will start with audio routing."
+                : "Automatic re-sync paused · audio routing continues without interruption.";
+        }
+    }
+
+    private void AutoSyncTimerStartIfNeeded()
+    {
+        if (!autoSyncTimer.IsEnabled)
+            autoSyncTimer.Start();
     }
 
     private void Capture_DataAvailable(object? sender, WaveInEventArgs e)
@@ -571,7 +582,6 @@ public partial class MainWindow : Window
             StartButton.IsEnabled = true;
             StartButton.Content = "Start Audio Routing";
             UpdateAutoSyncToggleUi();
-            AutoSyncStatusText.Text = "Automatic soft sync is OFF.";
             RefreshDevicesButton.IsEnabled = true;
             UpdateCaptureSourceStatus();
         }
