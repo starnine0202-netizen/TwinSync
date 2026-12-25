@@ -3,7 +3,7 @@ on:
   push:
     branches: [ main, feature/multi-output-optimization, 'fix/**' ]
   pull_request:
-    branches: [ main, feature/multi-output-optimization, 'fix/**', 'feature/**' ]
+    branches: [ main, feature/multi-output-optimization, 'fix/**' ]
 jobs:
   build:
     runs-on: windows-latest
