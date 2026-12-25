@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Windows;
@@ -249,7 +250,6 @@ public partial class MainWindow
 
     private void OpenDiagnosticsLog()
     {
-        Directory.CreateDirectory(DiagnosticsDirectory);
         diagnosticsPath = Path.Combine(DiagnosticsDirectory,
             "TwinSync-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jsonl");
         diagnosticsWriter = new BackgroundDiagnosticsWriter(diagnosticsPath, JsonSerializer.Serialize(new
