@@ -516,9 +516,28 @@ public partial class MainWindow : Window
                 int effectiveBufferMs = pair.Value.EffectiveBufferMs;
                 bool routeStable = IsQueueSessionStable(settings, q, effectiveBufferMs, pair.Value.UnderrunMilliseconds);
                 allRoutesStable &= routeStable;
+                var captureClock = pair.Value.CaptureClockDrift;
+                var endpointClock = pair.Value.EndpointClockDrift;
+                long consumedFrame = pair.Value.LatestMasterFrameConsumed;
+                long consumedTicks = pair.Value.LatestMasterFrameConsumedTimestampTicks;
+                var comparableFrames = routes.Values
+                    .Where(r => r.LatestMasterFrameConsumed >= 0 &&
+                        r.LatestMasterFrameConsumedTimestampTicks > 0 &&
+                        Math.Abs(Stopwatch.GetTimestamp() - r.LatestMasterFrameConsumedTimestampTicks) <= Stopwatch.Frequency)
+                    .Select(r => r.LatestMasterFrameConsumed)
+                    .ToArray();
+                double masterSkewMs = comparableFrames.Length > 1
+                    ? (comparableFrames.Max() - comparableFrames.Min()) * 1000.0 / pair.Value.PositionSampleRate
+                    : 0;
+                bool clockValid = captureClock.IsValid && endpointClock.IsValid &&
+                    captureClock.Confidence >= 0.25 && endpointClock.Confidence >= 0.25 &&
+                    consumedFrame >= 0 && consumedTicks > 0 &&
+                    Math.Abs(Stopwatch.GetTimestamp() - consumedTicks) <= Stopwatch.Frequency;
                 learner.RecordSession(pair.Key, vm.Name, settings, seconds,
                     !sessionFaulted && routeStable,
-                    q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count, effectiveBufferMs);
+                    q.AverageMs, q.Count == 0 ? 0 : q.MinMs, q.MaxMs, q.Count, effectiveBufferMs,
+                    captureClock.DriftPpm, endpointClock.DriftPpm, pair.Value.AppliedClockCorrectionPpm,
+                    Math.Min(captureClock.Confidence, endpointClock.Confidence), masterSkewMs, clockValid);
             }
 
             if (!string.IsNullOrWhiteSpace(activeCaptureSourceId) && routeObservations.Count > 0)
