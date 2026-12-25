@@ -126,6 +126,10 @@ public partial class MainWindow
                     },
                     autoQueueEnabled = route.AutoQueueEnabled,
                     underrunMs = route.UnderrunMilliseconds,
+                    emptyQueueUnderrunMs = wave?.SampleRate > 0
+                        ? route.EmptyQueueUnderrunFrames * 1000.0 / wave.SampleRate : 0,
+                    preRollWaitMs = wave?.SampleRate > 0
+                        ? route.PreRollWaitFrames * 1000.0 / wave.SampleRate : 0,
                     volumePercent = route.VolumePercent,
                     viewModelQueueMs = vm?.QueueMilliseconds,
                     queueAverageMs = vm?.Observation.AverageMs,
